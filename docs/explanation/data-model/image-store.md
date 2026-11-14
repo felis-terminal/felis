@@ -116,8 +116,8 @@ how the bytes arrived.
 ## Rehydration payload
 
 Detaching a client evicts nothing: the store belongs to the session, so a reattach rehydrates from it rather than asking
-the producer to retransmit. What the burst carries and in what order is in [ipc.md](../../reference/ipc.md) "Grid (kind
-= 2)". This page's decision is that the store ships **whole** rather than filtered to what the visible screen
+the producer to retransmit. What the burst carries and in what order is in [ipc.md](../../reference/ipc.md) "Grid
+(kind = 2)". This page's decision is that the store ships **whole** rather than filtered to what the visible screen
 references, and that it ships **last**. A placement can name an image from a row that has scrolled away and back, so a
 subscriber that held only the visible subset would have to fetch on every scroll; the price of shipping everything is
 bounded by the store budget, and putting the bytes after the grid keeps a cold attach painting at "round-trip + cells".
