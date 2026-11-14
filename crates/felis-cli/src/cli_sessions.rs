@@ -492,7 +492,7 @@ impl Plan {
 /// (stdin for `send`, this process's cwd for `spawn`) happen with no
 /// live connection.
 // One frame per short-lived invocation, no recursion.
-#[allow(clippy::large_stack_frames)]
+#[allow(clippy::large_unopt_stack_frames)]
 pub(crate) fn plan(op: SessionOp, target: &Reconnector) -> ControlFlow<i32, Plan> {
     let plan = match op {
         SessionOp::List { output, tags } => {
