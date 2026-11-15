@@ -267,10 +267,9 @@ async fn notifications_once_timeout_zero_gives_up_at_once() {
 /// one `read_buf`. Answering after reading `Subscribe` leaves the event
 /// in the kernel, where an unready socket times the wait out early.
 async fn eager_notify_daemon(listener: felis_transport::Listener) {
+    use felis_client_core::protocol::{Notification, NotifyToClientMsg, StreamId, Urgency};
     use felis_protocol::MessageKind;
-    use felis_protocol::messages::{
-        ConnToClientMsg, Correlation, Notification, NotifyToClientMsg, StreamId, Urgency,
-    };
+    use felis_protocol::messages::{ConnToClientMsg, Correlation};
     use felis_protocol::preface::{DaemonPreface, PROTOCOL_MAJOR, PROTOCOL_MINOR};
     use felis_transport::{
         CheckedFrame, FrameReader, FrameWriter,

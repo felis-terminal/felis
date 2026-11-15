@@ -1,5 +1,6 @@
+use felis_client_core::protocol::PushMsg;
 use felis_client_core::{Offer, connect};
-use felis_protocol::{MessageKind, codec, messages::PushMsg};
+use felis_protocol::{MessageKind, codec};
 
 use super::*;
 
@@ -372,7 +373,7 @@ async fn a_cross_daemon_retarget_reports_admission_without_landing() {
     .expect("no RetargetHost push within 5s");
     assert_eq!(
         target.carrier,
-        felis_protocol::messages::RetargetCarrier::LocalEndpoint(
+        felis_client_core::protocol::RetargetCarrier::LocalEndpoint(
             other_socket.display().to_string()
         ),
     );
@@ -466,7 +467,7 @@ async fn window_retarget_without_a_carrier_heads_for_the_local_daemon() {
     .expect("no RetargetHost push within 5s");
     assert_eq!(
         target.carrier,
-        felis_protocol::messages::RetargetCarrier::DefaultLocal,
+        felis_client_core::protocol::RetargetCarrier::DefaultLocal,
     );
 
     server.abort();
@@ -515,7 +516,7 @@ async fn an_in_window_retarget_reaches_the_stamped_daemon() {
     .expect("no RetargetHost push within 5s");
     assert_eq!(
         target.carrier,
-        felis_protocol::messages::RetargetCarrier::Ssh {
+        felis_client_core::protocol::RetargetCarrier::Ssh {
             destination: "user@box".to_string(),
             ssh_args: Vec::new(),
         },

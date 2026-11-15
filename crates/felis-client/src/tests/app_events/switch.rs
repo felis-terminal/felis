@@ -119,7 +119,7 @@ fn only_the_live_connection_rings_the_bell() {
     let runtime = runtime();
     let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
     let bell = || GridMsg::Attention {
-        source: felis_protocol::messages::AttentionSource::Bell,
+        source: felis_client_core::protocol::AttentionSource::Bell,
     };
 
     let live = harness.app.conn_gen;
@@ -138,10 +138,10 @@ fn only_the_live_connection_rings_the_bell() {
 
 fn retarget_target() -> RetargetTarget {
     RetargetTarget {
-        carrier: felis_protocol::messages::RetargetCarrier::LocalEndpoint(
+        carrier: felis_client_core::protocol::RetargetCarrier::LocalEndpoint(
             "/nonexistent/felis-test-retarget.sock".into(),
         ),
-        landing: felis_protocol::messages::RetargetLanding::Attach("b".into()),
+        landing: felis_client_core::protocol::RetargetLanding::Attach("b".into()),
     }
 }
 
@@ -247,7 +247,7 @@ fn a_refused_roster_fetch_frees_the_next_switch_chord() {
     let runtime = runtime();
     let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
     harness.app.switch_session(SwitchDirection::Next);
-    let request = felis_protocol::messages::RequestId::new(1).expect("nonzero");
+    let request = felis_client_core::protocol::RequestId::new(1).expect("nonzero");
     assert!(harness.app.pending_switch.awaiting(request));
 
     let live = harness.app.conn_gen;

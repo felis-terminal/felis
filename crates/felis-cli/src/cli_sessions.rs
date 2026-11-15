@@ -25,13 +25,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use clap::builder::TypedValueParser as _;
+use felis_client_core::protocol::{InfoOutcome, ResolvedId, SessionInfo, SwitchScope};
+use felis_client_core::protocol::{ObserverKind, RegionSource, SearchOptions, SearchSource};
 use felis_client_core::{CarrierConnection, Connection, Reconnector};
 use felis_protocol::convert::WireError;
 use felis_protocol::messages::{
-    InfoOutcome, MAX_PASTE_BYTES, MAX_RAW_INPUT_BYTES, MAX_SEARCH_PATTERN_BYTES, ResolvedId,
-    SessionInfo, SwitchScope, Validate, check_limit,
+    MAX_PASTE_BYTES, MAX_RAW_INPUT_BYTES, MAX_SEARCH_PATTERN_BYTES, Validate, check_limit,
 };
-use felis_protocol::messages::{ObserverKind, RegionSource, SearchOptions, SearchSource};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use self::attachment::{cmd_switch, require_switch_from};

@@ -6,11 +6,11 @@ use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::time::Duration;
 
+use felis_client_core::protocol::SpawnArgs;
 use felis_daemon::{
     SessionPool,
     serve::{DaemonCaps, SessionFactory, bind_unix},
 };
-use felis_protocol::messages::SpawnArgs;
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 

@@ -24,8 +24,8 @@ fn press(key: PressedKey, text: Option<&str>, mods: Modifiers) -> KeyPress {
         key,
         text: text.map(str::to_owned),
         mods,
-        kind: felis_protocol::messages::KeyEventKind::Press,
-        location: felis_protocol::messages::KeyLocation::Standard,
+        kind: felis_client_core::protocol::KeyEventKind::Press,
+        location: felis_client_core::protocol::KeyLocation::Standard,
         unshifted: None,
         base_layout: None,
     }
@@ -94,7 +94,7 @@ fn a_key_an_older_daemon_cannot_name_goes_out_as_other() {
     );
     harness.app.on_window_input(WindowInput::Key(menu.clone()));
     let mut expected = menu.to_wire();
-    expected.key = felis_protocol::messages::Key::Other;
+    expected.key = felis_client_core::protocol::Key::Other;
     assert_eq!(harness.sent(), vec![input_frame(&InputMsg::Key(expected))]);
 }
 
@@ -192,7 +192,7 @@ fn a_pipe_paste_sink_holds_control_bytes_for_confirmation_like_ctrl_v() {
 
     let conn_gen = harness.app.conn_gen;
     harness.app.on_app_event(AppEvent::GridFrame {
-        msg: mode_flags(true, false, felis_protocol::messages::MouseProtocol::Off),
+        msg: mode_flags(true, false, felis_client_core::protocol::MouseProtocol::Off),
         conn_gen,
     });
     harness

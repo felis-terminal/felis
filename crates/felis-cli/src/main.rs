@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, anyhow};
 use clap::{CommandFactory as _, Parser, Subcommand};
 use felis_client_core::ConfigSource;
-use felis_protocol::messages::{ResolvedId, SessionInfo};
-use felis_transport::logging::{self, Console};
+use felis_client_core::protocol::{ResolvedId, SessionInfo};
+use felis_client_core::{logging, logging::Console};
 
 mod cli_completions;
 mod cli_config;
@@ -521,7 +521,7 @@ fn main() -> Result<()> {
             attachment,
             flags,
         }) => {
-            let carrier = felis_protocol::messages::RetargetCarrier::Ssh {
+            let carrier = felis_client_core::protocol::RetargetCarrier::Ssh {
                 destination: dest,
                 ssh_args: ssh_arg,
             };
@@ -604,7 +604,7 @@ fn dial_resolved(cli: &Cli, dials: Dials) -> Result<conn::Resolved> {
 fn retarget(
     out: &cli_output::Reporter,
     verb: &'static str,
-    carrier: felis_protocol::messages::RetargetCarrier,
+    carrier: felis_client_core::protocol::RetargetCarrier,
     attachment: cli_sessions::AttachmentTarget,
     flags: cli_sessions::RetargetFlags,
 ) -> i32 {

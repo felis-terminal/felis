@@ -8,8 +8,8 @@ use std::path::Path;
 
 use felis_client_core::config::{GUI_CLIENT_ID, KeymapConfig};
 use felis_client_core::doctor::{FontsProbe, ProbeReport};
+use felis_client_core::protocol::BuildIdentity;
 use felis_client_core::{BindingValue, ConfigSource, EffectiveConfig, PipeSink};
-use felis_protocol::BuildIdentity;
 use felis_transport::env::SESSION_ID_ENV;
 
 use crate::cli_output::{
@@ -147,9 +147,9 @@ fn config_object(source: &ConfigSource) -> ConfigObject {
 /// user's log directory, and nothing here can tell which run it was.
 fn log_objects(socket: Option<&Path>) -> Vec<LogObject> {
     socket
-        .and_then(felis_transport::logging::adjacent_log_dir)
+        .and_then(felis_client_core::logging::adjacent_log_dir)
         .into_iter()
-        .chain(felis_transport::logging::log_dir())
+        .chain(felis_client_core::logging::log_dir())
         .flat_map(|dir| {
             ["daemon.log", "client.log"].map(|name| {
                 let path = dir.join(name);
@@ -682,7 +682,7 @@ mod tests {
             .into_iter()
             .map(|log| log.path)
             .collect();
-        let user = felis_transport::logging::log_dir().unwrap();
+        let user = felis_client_core::logging::log_dir().unwrap();
 
         assert_eq!(
             paths,

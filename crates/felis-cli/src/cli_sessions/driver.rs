@@ -1,10 +1,11 @@
 use std::ops::ControlFlow;
 
 use anyhow::Result;
+use felis_client_core::protocol::{StreamErrorReason, StreamId};
 use felis_client_core::{ConnectError, Connection};
 use felis_protocol::{
     codec,
-    messages::{ConnToClientMsg, Directed, StreamErrorReason, StreamId, Subject},
+    messages::{ConnToClientMsg, Directed, Subject},
 };
 use felis_transport::{Delivery, Incoming};
 use tokio::io::{AsyncRead, AsyncWrite};

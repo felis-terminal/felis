@@ -6,12 +6,12 @@ use std::time::Duration;
 #[cfg(unix)]
 use super::cli::felis_out;
 #[cfg(unix)]
+use felis_client_core::protocol::SpawnArgs;
+#[cfg(unix)]
 use felis_daemon::{
     SessionPool,
     serve::{ConnectionAdmission, DaemonCaps, SessionFactory, bind_unix},
 };
-#[cfg(unix)]
-use felis_protocol::messages::SpawnArgs;
 #[cfg(unix)]
 use felis_pty::Command as PtyCommand;
 use tempfile::TempDir;

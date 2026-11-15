@@ -5,8 +5,9 @@ use super::*;
 /// receive (REQ-114). It is the protocol class of the failure matrix
 /// below: the peer answered, but not in this protocol.
 async fn rogue_daemon(listener: felis_transport::Listener) {
+    use felis_client_core::protocol::PushMsg;
     use felis_protocol::MessageKind;
-    use felis_protocol::messages::{ConnToClientMsg, PushMsg};
+    use felis_protocol::messages::ConnToClientMsg;
     use felis_protocol::preface::{DaemonPreface, PROTOCOL_MAJOR, PROTOCOL_MINOR};
     use felis_transport::{
         FrameReader, FrameWriter,

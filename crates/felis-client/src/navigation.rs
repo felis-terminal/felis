@@ -12,9 +12,9 @@ use crate::switch_intent::{Fetch, Resolved};
 use anyhow::Result;
 use felis_client_core::AttachIntent;
 use felis_client_core::ROSTER_FETCH_TIMEOUT;
+use felis_client_core::protocol::OpsToDaemonMsg;
+use felis_client_core::protocol::{RequestId, RetargetLanding, RetargetTarget};
 use felis_client_core::roster::RingKey;
-use felis_protocol::messages::OpsToDaemonMsg;
-use felis_protocol::messages::{RequestId, RetargetLanding, RetargetTarget};
 use std::future::Future;
 use std::time::Duration;
 

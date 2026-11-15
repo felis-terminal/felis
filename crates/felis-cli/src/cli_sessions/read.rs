@@ -2,15 +2,12 @@ use std::ops::ControlFlow;
 
 use anyhow::Result;
 use felis_client_core::json::{rfc3339_utc, roster_short_id};
-use felis_client_core::{ConnectError, Connection, check_session_addressed, check_value_minor};
-use felis_protocol::messages::{AttachCarrier, SessionInfo};
-use felis_protocol::{
-    SessionHex,
-    messages::{
-        ByteSpan, ColSpan, RegionSource, SearchOptions, SearchSource, SearchToClientMsg,
-        SearchToDaemonMsg,
-    },
+use felis_client_core::protocol::{AttachCarrier, SessionInfo};
+use felis_client_core::protocol::{
+    ByteSpan, ColSpan, RegionSource, SearchOptions, SearchSource, SearchToClientMsg,
+    SearchToDaemonMsg, SessionHex,
 };
+use felis_client_core::{ConnectError, Connection, check_session_addressed, check_value_minor};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
@@ -220,7 +217,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    use felis_protocol::messages::{RegionToClientMsg, RegionToDaemonMsg};
+    use felis_client_core::protocol::{RegionToClientMsg, RegionToDaemonMsg};
 
     // The client allocates the id, so the opening request already
     // names what a cancel or a terminal refers to.
@@ -367,7 +364,7 @@ fn print_capture(out: &Reporter, rows: &[CapturedRow], encoding: RowEncoding) {
         })
         .collect();
     let continued: Vec<bool> = rows.iter().map(|r| r.soft_wrap_continued).collect();
-    for line in felis_grid::logical_lines(&texts, &continued) {
+    for line in felis_client_core::grid::logical_lines(&texts, &continued) {
         let line = line.concat();
         stdoutln!("{line}");
     }
@@ -520,7 +517,7 @@ pub(super) fn session_passes_tag_filter(s: &SessionInfo, filter: &[String]) -> b
 /// the root record shown as `(root)`. Producer text is printed with its
 /// direction controls spelled out: this line lands outside any grid
 /// that would mark them.
-fn status_line(record: &felis_protocol::messages::ProgramStatusRecord) -> String {
+fn status_line(record: &felis_client_core::protocol::ProgramStatusRecord) -> String {
     use std::fmt::Write as _;
 
     let mut line = if record.id.is_empty() {
@@ -548,7 +545,7 @@ fn status_line(record: &felis_protocol::messages::ProgramStatusRecord) -> String
 }
 
 /// `<state>[ <value>%]`.
-fn progress_line(progress: &felis_protocol::messages::TerminalProgress) -> String {
+fn progress_line(progress: &felis_client_core::protocol::TerminalProgress) -> String {
     let state = disarm(&progress.state);
     match progress.value {
         Some(value) => format!("{state} {value}%"),
@@ -564,7 +561,7 @@ fn disarm(text: &str) -> String {
 
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if felis_grid::bidi::is_override(c)
+        if felis_client_core::grid::bidi::is_override(c)
             || matches!(c, '\u{200E}' | '\u{200F}' | '\u{061C}')
             || c.is_control()
         {
@@ -578,7 +575,7 @@ fn disarm(text: &str) -> String {
 
 #[cfg(test)]
 mod status_line_tests {
-    use felis_protocol::messages::ProgramStatusRecord;
+    use felis_client_core::protocol::ProgramStatusRecord;
 
     use super::{progress_line, status_line};
 
@@ -596,7 +593,7 @@ mod status_line_tests {
 
     #[test]
     fn a_progress_prints_its_state_and_any_value() {
-        use felis_protocol::messages::TerminalProgress;
+        use felis_client_core::protocol::TerminalProgress;
         let progress = |state: &str, value| TerminalProgress {
             state: state.into(),
             value,

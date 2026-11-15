@@ -42,7 +42,10 @@ use felis_client_core::{
     viewport::{ViewportIntent, composed_row_for_line, viewport_for_hit},
 };
 use felis_client_core::{CarrierReader, CarrierWriter};
-use felis_transport::logging::{self, Console, LogFile};
+use felis_client_core::{
+    logging,
+    logging::{Console, LogFile},
+};
 
 fn build_runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
@@ -50,14 +53,14 @@ fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .build()
         .context("build tokio runtime")
 }
+use felis_client_core::protocol::{
+    ColSpan, GridMsg, ImageMsg, InputMsg, MouseAction, MouseButton, MouseEvent, OpsToClientMsg,
+    PushMsg, RegionToClientMsg, RegionToDaemonMsg, RetargetTarget, SearchToClientMsg,
+    SearchToDaemonMsg, SessionHex, SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
+};
 use felis_protocol::{
-    MessageKind, SessionHex, codec,
-    messages::{
-        ColSpan, ConnToClientMsg, ConnToDaemonMsg, Correlation, GridMsg, ImageMsg, InputMsg,
-        MouseAction, MouseButton, MouseEvent, OpsToClientMsg, PushMsg, RegionToClientMsg,
-        RegionToDaemonMsg, RetargetTarget, SearchToClientMsg, SearchToDaemonMsg, SessionInfo,
-        SessionToDaemonMsg, StreamId, Subject, ViewportAnchor,
-    },
+    MessageKind, codec,
+    messages::{ConnToClientMsg, ConnToDaemonMsg, Correlation, Subject},
 };
 use felis_render_core::{
     ImageData, ImageSource,
@@ -202,14 +205,14 @@ enum AppEvent {
     RosterListed {
         /// Only the listing that answers the outstanding fetch may move the
         /// window (A-5/A-7).
-        request: felis_protocol::messages::RequestId,
+        request: felis_client_core::protocol::RequestId,
         sessions: Vec<SessionInfo>,
         conn_gen: u64,
     },
     /// A daemon that streams the grid but never answers `Ops::List` costs
     /// one chord rather than every chord for the rest of the connection.
     RosterFetchTimedOut {
-        request: felis_protocol::messages::RequestId,
+        request: felis_client_core::protocol::RequestId,
         conn_gen: u64,
     },
     /// Daemon answered a `RegionToDaemonMsg::Request`
@@ -219,14 +222,14 @@ enum AppEvent {
         data: Vec<u8>,
         /// For the child's `FELIS_*` position variables and the built-in
         /// pager's `+N`.
-        position: Option<felis_protocol::messages::RegionPosition>,
+        position: Option<felis_client_core::protocol::RegionPosition>,
     },
     /// `Conn::Error { subject: Request(_) }`. The connection lives on
     /// (A-5), so the handler releases whatever that request had parked;
     /// the id tells the pipe sink from the roster fetch, since a window
     /// has at most one of each outstanding.
     RequestRefused {
-        request: felis_protocol::messages::RequestId,
+        request: felis_client_core::protocol::RequestId,
         detail: String,
         conn_gen: u64,
     },
@@ -307,7 +310,7 @@ enum ClientCmd {
 /// semver cannot. Printed in full rather than abbreviated because
 /// `felis version` parses this line back into a `BuildIdentity`.
 static FELIS_VERSION: LazyLock<String> = LazyLock::new(|| {
-    felis_protocol::BuildIdentity::from_build_env(
+    felis_client_core::protocol::BuildIdentity::from_build_env(
         env!("CARGO_PKG_VERSION"),
         option_env!("FELIS_GIT_HASH").unwrap_or_default(),
     )
@@ -638,7 +641,7 @@ fn run_font_families_probe() -> Result<()> {
 #[derive(Debug, Clone)]
 enum AttachMode {
     /// An empty `command` lets the daemon's factory pick `$SHELL`.
-    Create(felis_protocol::messages::SpawnArgs),
+    Create(felis_client_core::protocol::SpawnArgs),
     /// Hex prefix (validated by `validate_session_id_prefix`), resolved
     /// against the daemon's session list at runtime.
     Attach(String),

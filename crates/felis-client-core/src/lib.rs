@@ -20,6 +20,7 @@ pub mod doctor;
 #[cfg(feature = "native")]
 pub mod env_base;
 pub mod font_families;
+pub mod grid;
 pub mod hyperlink;
 pub mod image_shadow;
 #[cfg(feature = "json")]
@@ -28,9 +29,12 @@ pub mod keymap;
 #[cfg(feature = "native")]
 pub mod local_socket;
 #[cfg(feature = "native")]
+pub mod logging;
+#[cfg(feature = "native")]
 pub mod outgoing;
 #[cfg(feature = "native")]
 pub mod pipe;
+pub mod protocol;
 pub mod pull;
 pub mod redraw;
 #[cfg(all(feature = "native", feature = "json"))]

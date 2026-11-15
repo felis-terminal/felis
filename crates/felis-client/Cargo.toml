@@ -20,7 +20,6 @@ dhat-heap = ["dep:dhat"]
 
 [dependencies]
 felis-protocol = { workspace = true }
-felis-grid = { workspace = true }
 felis-transport = { workspace = true }
 felis-client-core = { workspace = true }
 felis-render-core = { workspace = true }
@@ -54,6 +53,7 @@ objc2-foundation = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+felis-grid = { workspace = true }
 felis-vt = { workspace = true }
 proptest = { workspace = true }
 

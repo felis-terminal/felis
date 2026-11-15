@@ -142,9 +142,9 @@ impl App {
         let screen = self.shadow.screen();
         let clusters = screen.cluster_table();
         (0..screen.rows()).any(|row| {
-            screen
-                .row_content(row)
-                .is_some_and(|cells| felis_grid::row_text_trim(cells, clusters).contains(marker))
+            screen.row_content(row).is_some_and(|cells| {
+                felis_client_core::grid::row_text_trim(cells, clusters).contains(marker)
+            })
         })
     }
 

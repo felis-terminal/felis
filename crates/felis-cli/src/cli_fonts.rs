@@ -80,7 +80,7 @@ fn table(families: &[Family]) -> Vec<String> {
     const HEADER: &str = "FAMILY";
     let width = |name: &str| -> usize {
         name.chars()
-            .map(|c| usize::from(felis_grid::char_cell_width(c)))
+            .map(|c| usize::from(felis_client_core::grid::char_cell_width(c)))
             .sum()
     };
     let column = families

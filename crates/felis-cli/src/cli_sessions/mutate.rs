@@ -3,14 +3,11 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use felis_client_core::protocol::{
+    InputMsg, OpsToClientMsg, SendOutcome, SendRefusal, SendStep as WireStep, SessionHex, StreamId,
+};
 use felis_client_core::{
     Carrier, ConnectError, Connection, Reconnector, check_session_addressed, spawn_args_from_cli,
-};
-use felis_protocol::{
-    SessionHex,
-    messages::{
-        InputMsg, OpsToClientMsg, SendOutcome, SendRefusal, SendStep as WireStep, StreamId,
-    },
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -357,9 +354,9 @@ pub(super) fn parse_chord_arg(s: &str) -> Result<felis_client_core::Chord, Strin
 /// reach the daemon's encoder as the same kind of fact.
 pub(super) fn chord_key_event(
     chord: &felis_client_core::Chord,
-) -> felis_protocol::messages::KeyEvent {
+) -> felis_client_core::protocol::KeyEvent {
     use felis_client_core::KeyCode;
-    use felis_protocol::messages::{Key, KeyEvent, KeyEventKind, KeyLocation};
+    use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation};
 
     let (key, text) = match &chord.key {
         KeyCode::Named(n) => (Key::Named(*n), None),
@@ -676,8 +673,8 @@ pub(super) fn spawn_args_for(
     cols: Option<u32>,
     tags: Vec<String>,
     cmd: &[String],
-) -> Result<felis_protocol::messages::SpawnArgs> {
-    let args = felis_protocol::messages::SpawnArgs {
+) -> Result<felis_client_core::protocol::SpawnArgs> {
+    let args = felis_client_core::protocol::SpawnArgs {
         cwd: resolve_spawn_cwd(
             cwd,
             matches!(target.carrier, Carrier::Local(_)),
@@ -688,7 +685,7 @@ pub(super) fn spawn_args_for(
         // mutually-required pair, so a half-named grid never gets here.
         dims: rows
             .zip(cols)
-            .map(|(rows, cols)| felis_protocol::messages::RequestedDims {
+            .map(|(rows, cols)| felis_client_core::protocol::RequestedDims {
                 rows,
                 cols,
                 pixel_w: 0,
@@ -708,7 +705,7 @@ pub(super) fn spawn_args_for(
 pub(super) async fn spawn_on<R, W>(
     mut conn: Connection<R, W>,
     out: &Reporter,
-    spawn_args: felis_protocol::messages::SpawnArgs,
+    spawn_args: felis_client_core::protocol::SpawnArgs,
 ) -> Result<i32>
 where
     R: AsyncRead + Unpin,

@@ -2,11 +2,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use felis_client_core::{Connection, Reconnector, SwitchReply, spawn_args_from_cli};
-use felis_protocol::SessionHex;
-use felis_protocol::messages::{
+use felis_client_core::protocol::SessionHex;
+use felis_client_core::protocol::{
     RetargetCarrier, RetargetLanding, RetargetTarget, SwitchDenied, SwitchScope,
 };
+use felis_client_core::{Connection, Reconnector, SwitchReply, spawn_args_from_cli};
 use felis_transport::env::SESSION_ID_ENV;
 use tokio::io::{AsyncRead, AsyncWrite};
 

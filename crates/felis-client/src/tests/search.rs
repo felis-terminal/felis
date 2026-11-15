@@ -65,14 +65,15 @@ fn format_search_label_renders_each_search_state() {
 /// connection.
 #[test]
 fn refused_search_reports_the_limit_and_holds_no_stream() {
+    use felis_client_core::protocol::{SearchOptions, SearchToDaemonMsg};
     use felis_protocol::codec::WireCodec;
-    use felis_protocol::messages::{MAX_SEARCH_PATTERN_BYTES, SearchOptions, SearchToDaemonMsg};
+    use felis_protocol::messages::MAX_SEARCH_PATTERN_BYTES;
 
     let query = "x".repeat(MAX_SEARCH_PATTERN_BYTES + 1);
     let err = SearchToDaemonMsg::Query {
         query: query.clone(),
         options: SearchOptions::default(),
-        source: felis_protocol::messages::SearchSource::Scrollback,
+        source: felis_client_core::protocol::SearchSource::Scrollback,
         session: None,
     }
     .validate()

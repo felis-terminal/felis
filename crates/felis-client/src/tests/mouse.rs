@@ -392,7 +392,7 @@ mod mouse_position {
     /// the grid it clamps against is `dims`, not the cell size.
     #[test]
     fn cell_for_position_maps_x_to_col_and_y_to_row() {
-        let dims = felis_protocol::messages::GridDims {
+        let dims = felis_client_core::protocol::GridDims {
             rows: 24,
             cols: 80,
             pixel_w: 0,

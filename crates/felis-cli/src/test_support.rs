@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use felis_protocol::messages::SessionInfo;
+use felis_client_core::protocol::SessionInfo;
 
 /// A socket parent must be a `0700` directory this uid owns
 /// (REQ-107), and `TempDir` follows the process umask.
@@ -29,7 +29,7 @@ pub(crate) fn fake_frontend(dir: &std::path::Path, script: &str) -> std::ffi::Os
 pub(crate) fn session_info(id: u128) -> SessionInfo {
     SessionInfo {
         id,
-        dims: felis_protocol::messages::GridDims {
+        dims: felis_client_core::protocol::GridDims {
             rows: 24,
             cols: 80,
             pixel_w: 0,

@@ -113,7 +113,7 @@ fn absent_daemon(tag: &str) -> Reconnector {
 fn session(id: u128) -> SessionInfo {
     SessionInfo {
         id,
-        dims: felis_protocol::messages::GridDims {
+        dims: felis_client_core::protocol::GridDims {
             rows: 24,
             cols: 80,
             pixel_w: 0,

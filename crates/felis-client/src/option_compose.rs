@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use felis_client_core::Modifiers;
-use felis_protocol::messages::KeyEventKind;
+use felis_client_core::protocol::KeyEventKind;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, NamedKey, PhysicalKey};
 

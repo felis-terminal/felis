@@ -20,10 +20,10 @@ use felis_client_core::config::ShaderEvent;
 use felis_client_core::confirm::{ConfirmDecision, PendingConfirm, decide_confirm_key};
 use felis_client_core::connector::{Carrier, RemoteSpawn, connect_carrier};
 use felis_client_core::pipe::write_region_file;
+use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
 use felis_client_core::roster::RingKey;
 use felis_client_core::viewport::{ViewportIntent, step_request};
 use felis_client_core::{FontSizeStep, NamedKey, PipeRegionSource, PipeTarget};
-use felis_protocol::messages::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
 use felis_render_core::layout::{cell_at, cell_rect_px, report_pixel};
 
 impl App {
@@ -1008,8 +1008,8 @@ impl App {
         self.stop_search_stream();
         let msg = SearchToDaemonMsg::Query {
             query: self.search.query.clone(),
-            options: felis_protocol::messages::SearchOptions::default(),
-            source: felis_protocol::messages::SearchSource::Scrollback,
+            options: felis_client_core::protocol::SearchOptions::default(),
+            source: felis_client_core::protocol::SearchSource::Scrollback,
             session: None,
         };
         // Checked before `open_stream` rather than at send: opening advances
@@ -1583,11 +1583,11 @@ impl App {
     /// keyboard modes it owns. Viewport snapping matches
     /// [`Self::ferry_key_bytes`] for the events
     /// [`crate::input::snaps_to_live`] admits.
-    pub(crate) fn ferry_key(&self, mut event: felis_protocol::messages::KeyEvent) {
+    pub(crate) fn ferry_key(&self, mut event: felis_client_core::protocol::KeyEvent) {
         // A daemon predating the key's name would refuse the frame; to
         // it the key is one with no encoding of its own, as it was.
         if event.requires().minor > self.effective_minor {
-            event.key = felis_protocol::messages::Key::Other;
+            event.key = felis_client_core::protocol::Key::Other;
         }
         // Composed text past the per-key cap is an IME commit wearing a
         // keystroke's clothes; admission would refuse it, so it takes
