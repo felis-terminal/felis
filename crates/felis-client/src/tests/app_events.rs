@@ -3,7 +3,11 @@
 //! the window posts to itself lands in [`AppHarness::posted`], and every
 //! window effect in [`AppHarness::window`].
 
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
+
+use felis_client_core::Connection;
+use felis_protocol::ConnectionMode;
+use felis_transport::{FrameReader, FrameWriter};
 
 use felis_client_core::{PipeRegionSource, PipeTarget};
 
@@ -69,20 +73,14 @@ struct AppHarness {
     app: App,
     posted: mpsc::Receiver<AppEvent>,
     window: Arc<RecordedWindow>,
-    outgoing: OutgoingReceiver,
+    outgoing: EventWriter<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
 }
 
 impl AppHarness {
     /// Drains what the window queued for the daemon since the last
     /// call, as the writer task would.
     fn sent(&self) -> Vec<felis_transport::CheckedFrame> {
-        let mut queue = self
-            .outgoing
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        std::iter::from_fn(|| queue.pop())
+        std::iter::from_fn(|| self.outgoing.try_next())
             .map(|frame| frame.frame().clone())
             .collect()
     }
@@ -164,14 +162,13 @@ fn app_on(runtime: &tokio::runtime::Runtime, reconnector: Reconnector, id: u128)
         config_source: ConfigSource::Default,
         window_class: None,
     };
-    let (outgoing, outgoing_rx) = outgoing_channel();
+    let (outgoing, outgoing_rx) = harness_link();
     let link = AppLink {
         runtime: runtime.handle().clone(),
         events,
         reconnector,
         outgoing,
         pump: None,
-        driver: Arc::new(Mutex::new(ClientDriver::client(Offer::window(true).mode))),
         effective_minor: 0,
         pull_enabled: true,
     };
@@ -185,6 +182,23 @@ fn app_on(runtime: &tokio::runtime::Runtime, reconnector: Reconnector, id: u128)
         window,
         outgoing: outgoing_rx,
     }
+}
+
+/// A window connection whose far end nobody reads: what the window
+/// queues stays queued for [`AppHarness::sent`] to drain.
+pub(super) fn harness_link() -> (
+    Outbox,
+    EventWriter<tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+) {
+    let (client, _daemon) = tokio::io::duplex(64 * 1024);
+    let (read, write) = tokio::io::split(client);
+    let conn = Connection::from_halves(
+        FrameReader::new(read),
+        FrameWriter::new(write, felis_protocol::PROTOCOL_MINOR),
+        ConnectionMode::Window,
+    );
+    let (_reader, outbox, writer) = conn.into_split();
+    (outbox, writer)
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -216,14 +230,14 @@ fn land_switch_at(
     let _entered = runtime.enter();
     let (near, far) = tokio::net::UnixStream::pair().expect("socket pair");
     let (read, write) = near.into_split();
-    let driver = Arc::clone(&harness.app.driver);
-    harness.app.install_new_session(
+    let conn = Connection::from_halves(
         FrameReader::new(CarrierReader::Local(read)),
         FrameWriter::new(CarrierWriter::Local(write), effective_minor),
-        driver,
-        &session(id),
-        true,
+        ConnectionMode::Window,
     );
+    harness
+        .app
+        .install_new_session(conn.into_split(), &session(id), true);
     far
 }
 

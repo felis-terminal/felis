@@ -330,7 +330,7 @@ mod switch_state_carries_the_exit {
 /// `daemon_closed`.
 #[test]
 fn the_lost_latch_starts_clear_and_stays_set_once_marked() {
-    let (outgoing, _rx) = outgoing_channel();
+    let (outgoing, _rx) = app_events::harness_link();
     assert!(!outgoing.is_lost());
     outgoing.mark_lost();
     assert!(

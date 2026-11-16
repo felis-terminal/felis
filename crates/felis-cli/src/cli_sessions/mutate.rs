@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::mouse::MouseArg;
 use super::{
-    driver::{DrainTick, Drained, Stall, drain_frames},
+    driver::{DrainTick, Drained, Stall, drain_frames, ops_item},
     prefix_failure, require_resolved, session_info_by_prefix,
 };
 use crate::cli_output::{ErrorKind, Reporter, SessionRef, TagResult, stdoutln};
@@ -432,9 +432,10 @@ where
     let mut settled: Option<WaitOutcome> = None;
     drain_frames(
         conn,
-        Some(stream),
+        stream,
         deadline,
         std::time::Duration::from_secs(1),
+        ops_item,
         |tick| match tick {
             // A quiet second is the normal case while the command runs.
             DrainTick::TimedOut => Stall::Retry,

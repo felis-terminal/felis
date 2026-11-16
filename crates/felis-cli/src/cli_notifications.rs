@@ -6,11 +6,9 @@
 use anyhow::Result;
 use clap::Subcommand;
 use felis_client_core::protocol::{NotifyToClientMsg, ObserverKind};
-use felis_protocol::messages::ConnToClientMsg;
-use felis_transport::{Delivery, Incoming};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use felis_client_core::{ConnectError, Connection, Reconnector};
+use felis_client_core::{ConnectError, Connection, Event, Reconnector, StreamItem};
 
 use crate::cli_output::{
     ErrorKind, Format, NotificationObject, Reporter, StreamFormat, short_id_alone, stdoutln,
@@ -238,16 +236,37 @@ impl Watch {
             }
             // Through the connection, not the raw reader: a frame parked
             // by a verb that ran on this connection must be read first.
-            let next = conn.next_frame();
-            let frame = match &deadline {
+            let next = conn.next_event();
+            let event = match &deadline {
                 Some((at, said)) => match tokio::time::timeout_at(*at, next).await {
                     Ok(read) => read,
                     Err(_elapsed) => return Ok(out.fail(ErrorKind::Timeout, said.clone())),
                 },
                 None => next.await,
             };
-            let frame = match frame {
-                Ok(Some(frame)) => frame,
+            let msg = match event {
+                Ok(Some(Event::Item {
+                    item: StreamItem::Notify(msg),
+                    ..
+                })) => msg,
+                Ok(Some(Event::End { .. })) => {
+                    out.end(delivered, None);
+                    return Ok(end_code);
+                }
+                Ok(Some(
+                    Event::Failed { reason, detail, .. } | Event::Refused { reason, detail, .. },
+                )) => {
+                    return Ok(out.fail(
+                        ErrorKind::from_stream_reason(reason),
+                        format!("{verb}: {}: {detail}", reason.as_str()),
+                    ));
+                }
+                Ok(Some(other)) => {
+                    return Ok(out.fail(
+                        ErrorKind::Protocol,
+                        format!("{verb}: daemon sent an off-stream frame: {other:?}"),
+                    ));
+                }
                 // EOF without a terminal: the daemon died rather than
                 // ending the stream, and a waiting caller cannot tell
                 // whether its item was lost.
@@ -257,43 +276,16 @@ impl Watch {
                         format!("{verb}: daemon closed the stream without ending it"),
                     ));
                 }
+                Err(err @ ConnectError::Driver(_)) => {
+                    return Ok(out.fail(
+                        ErrorKind::Protocol,
+                        format!("{verb}: daemon sent an unreadable frame: {err}"),
+                    ));
+                }
                 Err(err) => {
                     return Ok(out.fail(
                         ErrorKind::DaemonLost,
                         format!("{verb}: stream error: {err}"),
-                    ));
-                }
-            };
-            let msg = match conn.driver.classify(&frame) {
-                Ok(Incoming::Control(ConnToClientMsg::End { .. })) => {
-                    out.end(delivered, None);
-                    return Ok(end_code);
-                }
-                Ok(Incoming::Control(ConnToClientMsg::Error { reason, detail, .. })) => {
-                    return Ok(out.fail(
-                        ErrorKind::from_stream_reason(reason),
-                        format!("{verb}: {}: {detail}", reason.as_str()),
-                    ));
-                }
-                Ok(Incoming::Control(_) | Incoming::CancelIgnored { .. }) => continue,
-                Ok(Incoming::Payload(payload)) => {
-                    match conn.driver.decode::<NotifyToClientMsg>(&payload) {
-                        Ok(Delivery::Deliver(delivered)) => delivered.msg,
-                        Ok(Delivery::DroppedAfterCancel | Delivery::RefuseStream { .. }) => {
-                            continue;
-                        }
-                        Err(err) => {
-                            return Ok(out.fail(
-                                ErrorKind::Protocol,
-                                format!("{verb}: daemon sent an unreadable frame: {err}"),
-                            ));
-                        }
-                    }
-                }
-                Err(err) => {
-                    return Ok(out.fail(
-                        ErrorKind::Protocol,
-                        format!("{verb}: daemon sent an unreadable frame: {err}"),
                     ));
                 }
             };

@@ -12,7 +12,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
     checked_roster,
-    driver::{DrainTick, Drained, Stall, drain_frames},
+    driver::{DrainTick, Drained, Stall, drain_frames, region_item, search_item},
     session_info_by_prefix,
 };
 use crate::cli_output::{
@@ -237,9 +237,10 @@ where
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     drain_frames(
         conn,
-        Some(stream),
+        stream,
         Some(deadline),
         std::time::Duration::from_secs(1),
+        region_item,
         |tick| match tick {
             DrainTick::TimedOut => Stall::Retry,
             DrainTick::Eof => Stall::Fail(out.fail(
@@ -415,9 +416,10 @@ where
     let mut errored: Option<(ErrorKind, String)> = None;
     let drained = drain_frames(
         &mut conn,
-        Some(stream),
+        stream,
         None,
         std::time::Duration::from_secs(10),
+        search_item,
         |tick| match tick {
             DrainTick::TimedOut => Stall::Fail(out.fail(
                 ErrorKind::DaemonLost,

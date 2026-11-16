@@ -12,10 +12,7 @@ use std::{
     num::NonZeroU8,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -33,7 +30,7 @@ use felis_client_core::{
     doctor::{ClipboardProbe, FontsProbe, GpuProbe, PROBE_VERSION, ProbeReport},
     font_families::{FAMILIES_PROBE_VERSION, FamiliesOutcome, FamiliesProbe, Family, Style},
     launch_args,
-    outgoing::{OutgoingFrame, OutgoingFull, OutgoingQueue},
+    outgoing::OutgoingFrame,
     pipe::StagedRegion,
     pull, reconnector_for_target, redraw,
     roster::{RingKey, pick_switch_target},
@@ -41,7 +38,9 @@ use felis_client_core::{
     shader_clock, shader_events,
     viewport::{ViewportIntent, composed_row_for_line, viewport_for_hit},
 };
-use felis_client_core::{CarrierReader, CarrierWriter};
+use felis_client_core::{
+    CarrierReader, CarrierWriter, Event, EventReader, EventWriter, Outbox, Reply, StreamItem,
+};
 use felis_client_core::{
     logging,
     logging::{Console, LogFile},
@@ -58,10 +57,7 @@ use felis_client_core::protocol::{
     PushMsg, RegionToClientMsg, RegionToDaemonMsg, RetargetTarget, SearchToClientMsg,
     SearchToDaemonMsg, SessionHex, SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
 };
-use felis_protocol::{
-    MessageKind, codec,
-    messages::{ConnToClientMsg, ConnToDaemonMsg, Correlation, Subject},
-};
+use felis_protocol::codec;
 use felis_render_core::{
     ImageData, ImageSource,
     overlay::{PreeditOverlay, SearchHitSpan, SearchOverlay},
@@ -71,8 +67,6 @@ use felis_render_wgpu::{
     AxisSetting, DEFAULT_FONT_SIZE_LOGICAL_PX, FaceSpec, MouseState, PostParam, PostStageSource,
     Renderer, RendererConfig, SurfaceError, TRAIL_SHADER_SOURCE, TrailState, Warmup,
 };
-use felis_transport::{ClientDriver, Delivery, FrameReader, FrameWriter, Incoming, OwnedFrame};
-use std::sync::{Mutex, PoisonError};
 use tracing::{debug, error, info, warn};
 use winit::{
     application::ApplicationHandler,
@@ -170,11 +164,9 @@ enum AppEvent {
     /// handler builds the new [`Pumps`] itself: building it in the task
     /// would race the reader against this event on the loop's queue.
     SessionSwitchReady {
-        reader: FrameReader<CarrierReader>,
-        writer: FrameWriter<CarrierWriter>,
-        /// Already past both handshakes; a driver rebuilt on this side
-        /// would know nothing of the ids the dial's round trips issued.
-        driver: SharedDriver,
+        /// Already past both handshakes; its driver carries the ids the
+        /// dial's round trips issued.
+        link: Box<Link>,
         attach: Box<SessionInfo>,
         /// Per-connection because a retarget can cross carriers (local
         /// pulls, SSH does not).
@@ -1073,20 +1065,9 @@ fn run_client(
     // "Demand-driven emission"): an ssh-carried descriptor declares
     // `false`, since round-trip latency makes per-vsync pulls a poor fit.
     let pull_enabled = reconnector.offer.pull_paced;
-    let pump_args = (
-        connection.reader,
-        connection.writer,
-        Arc::new(Mutex::new(connection.driver)),
-    );
+    let link = connection.into_split();
     // The window keeps no roster; it fetches one per pick.
-    drive(
-        runtime,
-        &attach,
-        pump_args,
-        reconnector,
-        pull_enabled,
-        startup,
-    )
+    drive(runtime, &attach, link, reconnector, pull_enabled, startup)
 }
 
 async fn attach_for_mode(
@@ -1129,11 +1110,7 @@ struct ClientStartup {
 fn drive(
     runtime: &tokio::runtime::Runtime,
     attach: &SessionInfo,
-    (reader, writer, driver): (
-        FrameReader<CarrierReader>,
-        FrameWriter<CarrierWriter>,
-        SharedDriver,
-    ),
+    (reader, outbox, writer): Link,
     reconnector: Reconnector,
     pull_enabled: bool,
     mut startup: ClientStartup,
@@ -1167,13 +1144,10 @@ fn drive(
         });
     }
 
-    let (input_tx, input_rx) = outgoing_channel();
-    let effective_minor = writer.effective_minor();
+    let effective_minor = outbox.effective_minor();
     let pump = Pumps::spawn(
         reader,
         writer,
-        input_rx,
-        Arc::clone(&driver),
         events.clone(),
         FIRST_CONN_GEN,
         reconnector.clone(),
@@ -1182,7 +1156,7 @@ fn drive(
     // First client→daemon frame: otherwise the daemon answers `OSC 11 ; ?`
     // with xterm white (the "neovim colors look inverted" bug).
     if let Ok(frame) = configure_theme_frame(&startup.renderer_cfg) {
-        let _ = input_tx.send(frame);
+        drop(outbox.send(frame));
     }
 
     let a11y_proxy = event_loop.create_proxy();
@@ -1193,9 +1167,8 @@ fn drive(
             runtime: runtime.handle().clone(),
             events,
             reconnector,
-            outgoing: input_tx,
+            outgoing: outbox,
             pump: Some(pump),
-            driver,
             effective_minor,
             pull_enabled,
         },
@@ -1231,125 +1204,6 @@ impl From<accesskit_winit::Event> for AppEvent {
     }
 }
 
-/// The event loop's half of the send queue. Pushing never awaits and
-/// never blocks the winit loop; the writer task takes what accumulated.
-struct OutgoingSender {
-    shared: Arc<OutgoingShared>,
-}
-
-/// The writer task's half. Held only by that task, so the sender's drop
-/// is what tells it the connection is over.
-struct OutgoingReceiver {
-    shared: Arc<OutgoingShared>,
-}
-
-struct OutgoingShared {
-    queue: Mutex<OutgoingQueue>,
-    /// Woken on every push and once on the sender's drop.
-    ready: tokio::sync::Notify,
-    closed: AtomicBool,
-    /// Latched by the first refused frame, and by a close a switch in
-    /// flight absorbed. A refusal loses an ordered message, so the
-    /// connection is over from that moment even if the carrier later
-    /// drains and the queue stops looking full.
-    lost: AtomicBool,
-}
-
-fn outgoing_channel() -> (OutgoingSender, OutgoingReceiver) {
-    let shared = Arc::new(OutgoingShared {
-        queue: Mutex::new(OutgoingQueue::default()),
-        ready: tokio::sync::Notify::new(),
-        closed: AtomicBool::new(false),
-        lost: AtomicBool::new(false),
-    });
-    (
-        OutgoingSender {
-            shared: Arc::clone(&shared),
-        },
-        OutgoingReceiver { shared },
-    )
-}
-
-impl OutgoingSender {
-    /// # Errors
-    /// [`OutgoingFull`] when the backlog is past
-    /// [`CLIENT_OUTGOING_CAP`](felis_protocol::limits::CLIENT_OUTGOING_CAP),
-    /// and for every frame after that one.
-    fn send(&self, frame: OutgoingFrame) -> Result<(), OutgoingFull> {
-        let mut queue = self
-            .shared
-            .queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if self.shared.lost.load(Ordering::Acquire) {
-            return Err(OutgoingFull {
-                queued: queue.bytes(),
-                incoming: frame.frame().body_len(),
-                cap: felis_protocol::limits::CLIENT_OUTGOING_CAP,
-            });
-        }
-        if let Err(full) = queue.push(frame) {
-            // Latched under the queue's lock so the answer cannot
-            // depend on whether the writer happened to drain in
-            // between: the message this refusal dropped is gone, and a
-            // connection that lost an ordered message is not one the
-            // window may keep using.
-            self.shared.lost.store(true, Ordering::Release);
-            return Err(full);
-        }
-        drop(queue);
-        self.shared.ready.notify_one();
-        Ok(())
-    }
-
-    fn is_lost(&self) -> bool {
-        self.shared.lost.load(Ordering::Acquire)
-    }
-
-    /// The other way this connection ends: a close absorbed by an
-    /// in-flight switch. Latching it here is what lets the switch
-    /// outcome tell a carrier that is merely idle from one that is gone.
-    fn mark_lost(&self) {
-        self.shared.lost.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for OutgoingSender {
-    fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::Release);
-        self.shared.ready.notify_one();
-    }
-}
-
-impl OutgoingReceiver {
-    /// The next queued frame, or `None` once the sender is gone and the
-    /// queue has drained (a detach's `Detach` frame still goes out).
-    async fn recv(&self) -> Option<OutgoingFrame> {
-        loop {
-            // Registered before the queue is inspected, so a push that
-            // lands between the two is not a lost wakeup.
-            let ready = self.shared.ready.notified();
-            tokio::pin!(ready);
-            ready.as_mut().enable();
-            // Bound to a local so the lock is released before the arm
-            // body, which awaits.
-            let next = self
-                .shared
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop();
-            if let Some(frame) = next {
-                return Some(frame);
-            }
-            if self.shared.closed.load(Ordering::Acquire) {
-                return None;
-            }
-            ready.await;
-        }
-    }
-}
-
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent event-loop flags, not a modelable state machine"
@@ -1374,13 +1228,10 @@ struct App {
     /// Taken by the first `resumed`.
     startup_token: startup_token::StartupToken,
     renderer_cfg: RendererConfig,
-    outgoing: Option<OutgoingSender>,
+    outgoing: Option<Outbox>,
     /// `None` only briefly between detach and the new pump landing;
     /// `send_input` / `send_control` gate on a missing `outgoing`.
     pump: Option<Pumps>,
-    /// Shared with `pump`'s reader task, which validates every inbound
-    /// frame against the same table the loop allocates stream ids from.
-    driver: SharedDriver,
     /// Bumped by `install_new_session` before the swap and stamped onto
     /// every connection-scoped [`AppEvent`]. `Pumps::abort_reader` alone
     /// cannot carry this: `JoinHandle::abort` takes effect at the task's
@@ -1580,11 +1431,10 @@ struct AppLink {
     runtime: tokio::runtime::Handle,
     events: EventSink,
     reconnector: Reconnector,
-    outgoing: OutgoingSender,
+    outgoing: Outbox,
     /// `None` when nothing reads the connection, as in a test that plays
     /// the daemon's part through [`AppEvent`]s.
     pump: Option<Pumps>,
-    driver: SharedDriver,
     effective_minor: u16,
     pull_enabled: bool,
 }
@@ -1609,7 +1459,6 @@ impl App {
             renderer_cfg: startup.renderer_cfg,
             outgoing: Some(link.outgoing),
             pump: link.pump,
-            driver: link.driver,
             conn_gen: FIRST_CONN_GEN,
             effective_minor: link.effective_minor,
             viewport_intent: Cell::default(),
@@ -2345,27 +2194,27 @@ struct Pumps {
 /// `Detach` before [`Pumps::retire`] aborts it.
 const RETIRED_WRITER_GRACE: Duration = Duration::from_secs(5);
 
-/// A mutex and not a channel because both sides need the same table: an
-/// id the loop allocates must already be live in the table the reader
-/// validates against before that stream's first item can arrive. The lock
-/// is held only across `classify` / `decode`, never across an await.
-pub(crate) type SharedDriver = Arc<Mutex<ClientDriver>>;
+/// A daemon connection split for the window: the reader task's half, the
+/// event loop's, and the writer task's.
+pub(crate) type Link = (
+    EventReader<CarrierReader>,
+    Outbox,
+    EventWriter<CarrierWriter>,
+);
 
 impl Pumps {
     fn spawn(
-        mut reader: FrameReader<CarrierReader>,
-        mut writer: FrameWriter<CarrierWriter>,
-        input_rx: OutgoingReceiver,
-        driver: SharedDriver,
+        mut reader: EventReader<CarrierReader>,
+        writer: EventWriter<CarrierWriter>,
         events: EventSink,
         conn_gen: u64,
         reconnector: Reconnector,
     ) -> Self {
         let reader_task = tokio::spawn(async move {
             loop {
-                match reader.next_frame().await {
-                    Ok(Some(frame)) => {
-                        if !forward_frame(&driver, &frame, &events, conn_gen, &reconnector) {
+                match reader.next().await {
+                    Ok(Some(event)) => {
+                        if !forward_event(event, &events, conn_gen, &reconnector) {
                             break;
                         }
                     }
@@ -2380,15 +2229,8 @@ impl Pumps {
         });
 
         let writer_task = tokio::spawn(async move {
-            while let Some(out) = input_rx.recv().await {
-                if let Err(err) = writer.send_checked_unflushed(out.frame()).await {
-                    warn!(?err, "daemon write");
-                    break;
-                }
-                if let Err(err) = writer.flush().await {
-                    warn!(?err, "daemon flush");
-                    break;
-                }
+            if let Err(err) = writer.run().await {
+                warn!(?err, "daemon write");
             }
         });
 
@@ -2426,188 +2268,110 @@ impl Pumps {
 }
 
 /// Returns `false` to stop the reader loop, which then posts
-/// [`AppEvent::DaemonClosed`], so a refused frame ends the connection
-/// exactly as a hangup does (A-7): tolerating it would leave the window
-/// painting a grid the daemon and the client had stopped agreeing about.
-fn forward_frame(
-    driver: &SharedDriver,
-    frame: &OwnedFrame,
+/// [`AppEvent::DaemonClosed`], so a frame this window never asked for ends
+/// the connection exactly as a hangup does (A-7): tolerating it would
+/// leave the window painting a grid the daemon and the client had stopped
+/// agreeing about.
+fn forward_event(
+    event: Event,
     events: &EventSink,
     conn_gen: u64,
     reconnector: &Reconnector,
 ) -> bool {
-    let mut guard = driver.lock().unwrap_or_else(PoisonError::into_inner);
-    let incoming = match guard.classify(frame) {
-        Ok(incoming) => incoming,
-        Err(err) => {
-            warn!(?err, "daemon frame refused; closing the connection");
-            return false;
-        }
-    };
-    let payload = match incoming {
+    match event {
+        Event::Grid(msg) => events.send(AppEvent::GridFrame { msg, conn_gen }),
+        Event::Image(msg) => events.send(AppEvent::ImageFrame { msg, conn_gen }),
         // The search bar is the only stream this window opens.
-        Incoming::Control(ConnToClientMsg::End { stream_id, count }) => {
-            drop(guard);
-            return events.send(AppEvent::SearchEnded {
-                stream_id,
-                outcome: Ok(count),
-                conn_gen,
-            });
-        }
-        Incoming::Control(ConnToClientMsg::Error {
-            subject: Subject::Stream(stream_id),
+        Event::Item {
+            item: StreamItem::Search(msg),
+            ..
+        } => events.send(AppEvent::SearchFrame { msg, conn_gen }),
+        Event::End { stream, count } => events.send(AppEvent::SearchEnded {
+            stream_id: stream,
+            outcome: Ok(count),
+            conn_gen,
+        }),
+        Event::Failed {
+            stream,
             reason,
             detail,
-        }) => {
-            drop(guard);
-            return events.send(AppEvent::SearchEnded {
-                stream_id,
-                outcome: Err(format!("{}: {detail}", reason.as_str())),
-                conn_gen,
-            });
-        }
+        } => events.send(AppEvent::SearchEnded {
+            stream_id: stream,
+            outcome: Err(format!("{}: {detail}", reason.as_str())),
+            conn_gen,
+        }),
         // A-5 makes a typed refusal the request's answer, not the
         // connection's end; the id tells the pipe region request from the
         // roster fetch.
-        Incoming::Control(ConnToClientMsg::Error {
-            subject: Subject::Request(request),
+        Event::Refused {
+            request,
             reason,
             detail,
-        }) => {
-            drop(guard);
-            return events.send(AppEvent::RequestRefused {
-                request,
-                detail: format!("{}: {detail}", reason.as_str()),
-                conn_gen,
-            });
-        }
-        // The handshake arms are refused by phase, and `Conn::Refused` is
-        // written only before an attach; A-7 leaves no skip arm.
-        Incoming::Control(msg) => {
-            warn!(
-                ?msg,
-                "unexpected Conn frame from daemon; closing the connection"
-            );
-            return false;
-        }
-        // The cancel raced the terminal that already closed the stream.
-        Incoming::CancelIgnored { .. } => return true,
-        Incoming::Payload(payload) => payload,
-    };
-    macro_rules! decoded {
-        ($ty:ty) => {
-            match guard.decode::<$ty>(&payload) {
-                Ok(Delivery::Deliver(delivered)) => delivered,
-                // The cancel and the item crossed on the wire.
-                Ok(Delivery::DroppedAfterCancel | Delivery::RefuseStream { .. }) => return true,
-                Err(err) => {
-                    warn!(?err, "daemon frame refused; closing the connection");
-                    return false;
-                }
-            }
-        };
-    }
-    match payload.kind {
-        MessageKind::Grid => {
-            let msg = decoded!(GridMsg).msg;
-            drop(guard);
-            events.send(AppEvent::GridFrame { msg, conn_gen })
-        }
-        MessageKind::Search => {
-            let msg = decoded!(SearchToClientMsg).msg;
-            drop(guard);
-            events.send(AppEvent::SearchFrame { msg, conn_gen })
-        }
-        MessageKind::Image => {
-            let msg = decoded!(ImageMsg).msg;
-            drop(guard);
-            events.send(AppEvent::ImageFrame { msg, conn_gen })
-        }
-        MessageKind::Region => {
-            // The decode retires the id a `Reply` names: left
-            // outstanding, a later frame echoing it would pass as this
-            // reply.
-            let msg = decoded!(RegionToClientMsg).msg;
-            drop(guard);
-            match msg {
-                RegionToClientMsg::Reply { data, position, .. } => {
-                    events.send(AppEvent::PipeRegionReady { data, position })
-                }
-                // A row belongs to a `Rows` stream this window never
-                // opened; A-7 leaves no skip arm.
-                other => {
-                    warn!(?other, "off-place Region frame; closing the connection");
-                    false
-                }
-            }
-        }
-        MessageKind::Push => {
-            let msg = decoded!(PushMsg).msg;
-            drop(guard);
-            match msg {
-                PushMsg::Evicted { reason } => {
-                    tracing::info!(%reason, "evicted by `felis sessions evict`; window closing");
-                    events.send(AppEvent::Detached)
-                }
-                PushMsg::Reattach { id } => {
-                    tracing::info!(id = %SessionHex(id), "reattach push from daemon");
-                    events.send(AppEvent::ReattachRequested {
-                        reconnector: reconnector.clone(),
-                        id,
-                    })
-                }
-                PushMsg::SessionExited { id, status } => {
-                    tracing::info!(id = %SessionHex(id), ?status, "shell exited; session ended");
-                    events.send(AppEvent::SessionExited {
-                        conn_gen,
-                        place: exit_ladder::Place {
-                            reconnector: reconnector.clone(),
-                            session_id: id,
-                        },
-                    })
-                }
-                PushMsg::RetargetHost { target, .. } => {
-                    tracing::info!(
-                        carrier = target.carrier.label(),
-                        "retarget push from daemon"
-                    );
-                    events.send(AppEvent::RetargetRequested { target })
-                }
-            }
-        }
+        } => events.send(AppEvent::RequestRefused {
+            request,
+            detail: format!("{}: {detail}", reason.as_str()),
+            conn_gen,
+        }),
+        Event::Reply {
+            reply: Reply::Region(RegionToClientMsg::Reply { data, position, .. }),
+            ..
+        } => events.send(AppEvent::PipeRegionReady { data, position }),
         // The daemon admits `Ops` post-attach so a window can re-list
-        // without dialing a second connection (B-11).
-        MessageKind::Ops => {
-            // An uncorrelated listing is not a reply: taken as one it would
-            // hand the daemon the window's pick, so A-7 closes the
-            // connection rather than skipping it.
-            let delivered = decoded!(OpsToClientMsg);
-            let request = delivered.request();
-            drop(guard);
-            match delivered.msg {
-                OpsToClientMsg::Listed { sessions } => events.send(AppEvent::RosterListed {
-                    request,
-                    sessions,
-                    conn_gen,
-                }),
-                // `List` is the only Ops verb a window issues; A-7 leaves
-                // no skip arm.
-                other => {
-                    warn!(?other, "off-place Ops frame; closing the connection");
-                    false
-                }
-            }
-        }
-        // `Session` is read by the dial path's own round trips; `Notify`
-        // and `Input` a `Window` connection is not admitted at all.
-        MessageKind::Session | MessageKind::Notify | MessageKind::Input => {
-            warn!(
-                kind = payload.kind.as_str(),
-                "off-place frame family; closing the connection"
-            );
+        // without dialing a second connection (B-11); `List` is the only
+        // Ops verb a window issues.
+        Event::Reply {
+            request,
+            reply: Reply::Ops(OpsToClientMsg::Listed { sessions }),
+        } => events.send(AppEvent::RosterListed {
+            request,
+            sessions,
+            conn_gen,
+        }),
+        Event::Push(msg) => forward_push(msg, events, conn_gen, reconnector),
+        // `Session` is read by the dial path's own round trips, and every
+        // other reply or item answers something this window never asked.
+        other @ (Event::Session(_) | Event::Reply { .. } | Event::Item { .. }) => {
+            warn!(?other, "off-place frame; closing the connection");
             false
         }
-        MessageKind::Conn => unreachable!("the control family was handled above"),
+    }
+}
+
+fn forward_push(
+    msg: PushMsg,
+    events: &EventSink,
+    conn_gen: u64,
+    reconnector: &Reconnector,
+) -> bool {
+    match msg {
+        PushMsg::Evicted { reason } => {
+            tracing::info!(%reason, "evicted by `felis sessions evict`; window closing");
+            events.send(AppEvent::Detached)
+        }
+        PushMsg::Reattach { id } => {
+            tracing::info!(id = %SessionHex(id), "reattach push from daemon");
+            events.send(AppEvent::ReattachRequested {
+                reconnector: reconnector.clone(),
+                id,
+            })
+        }
+        PushMsg::SessionExited { id, status } => {
+            tracing::info!(id = %SessionHex(id), ?status, "shell exited; session ended");
+            events.send(AppEvent::SessionExited {
+                conn_gen,
+                place: exit_ladder::Place {
+                    reconnector: reconnector.clone(),
+                    session_id: id,
+                },
+            })
+        }
+        PushMsg::RetargetHost { target, .. } => {
+            tracing::info!(
+                carrier = target.carrier.label(),
+                "retarget push from daemon"
+            );
+            events.send(AppEvent::RetargetRequested { target })
+        }
     }
 }
 

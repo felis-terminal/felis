@@ -71,9 +71,10 @@ pub use config::{
 #[cfg(feature = "native")]
 pub use connector::{
     AttachIntent, BoundedDialError, Carrier, CarrierConnection, CarrierReader, CarrierWriter,
-    Closed, ConnectError, Connection, CorrelatedHandle, DEFAULT_STREAM_BUFFER, DaemonStatus, Offer,
-    RemoteSpawn, SessionRefusalContext, StreamEnd, StreamEvent, StreamReceiver, SwitchReply,
-    admits, check_session_addressed, check_value_minor, connect, connect_carrier, dial_bounded,
+    Closed, ConnectError, Connection, CorrelatedHandle, DEFAULT_STREAM_BUFFER, DaemonStatus, Event,
+    EventReader, EventWriter, Offer, Outbox, RemoteSpawn, Reply, SendError, SessionRefusalContext,
+    StreamEnd, StreamEvent, StreamItem, StreamReceiver, SwitchReply, admits,
+    check_session_addressed, check_value_minor, connect, connect_carrier, dial_bounded,
     refusal_detail, ssh_command,
 };
 #[cfg(feature = "native")]
