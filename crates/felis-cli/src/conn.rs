@@ -94,7 +94,10 @@ impl Dial {
             // Through `anyhow`: only the alternate chain rendering
             // appends the typed source that says why the step failed.
             Self::OpsOrSpawn => dialing
-                .dial_launch(self.remote_spawn())
+                .dial_launch(
+                    self.remote_spawn(),
+                    &felis_client_core::DaemonCommand::installed(),
+                )
                 .await
                 .map_err(|err| (refusal(&err), format!("{:#}", anyhow::Error::new(err)))),
         };

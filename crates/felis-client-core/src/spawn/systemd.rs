@@ -94,6 +94,7 @@ pub(super) fn supports_expand_environment(version: Option<u32>) -> bool {
 pub(super) fn systemd_run_argv(
     unit: &str,
     program: &OsStr,
+    args: &[OsString],
     socket: &Path,
     expand_environment_flag: bool,
 ) -> Vec<OsString> {
@@ -117,14 +118,17 @@ pub(super) fn systemd_run_argv(
     }
     argv.push("-p".into());
     argv.push(format!("TimeoutStartSec={START_TIMEOUT}").into());
+    let literal = |arg: &OsStr| {
+        if expand_environment_flag {
+            arg.to_os_string()
+        } else {
+            double_dollars(arg)
+        }
+    };
     argv.push(program.to_os_string());
-    argv.push("serve".into());
+    argv.extend(args.iter().map(|arg| literal(arg)));
     argv.push("--socket".into());
-    argv.push(if expand_environment_flag {
-        socket.as_os_str().to_os_string()
-    } else {
-        double_dollars(socket.as_os_str())
-    });
+    argv.push(literal(socket.as_os_str()));
     argv
 }
 
@@ -183,6 +187,7 @@ pub(super) struct HandOff {
     pub(super) cgroup: String,
     pub(super) uid: u32,
     pub(super) program: OsString,
+    pub(super) args: Vec<OsString>,
     pub(super) helper_budget: Duration,
     pub(super) start_budget: Duration,
     pub(super) boot: RetryPolicy,
@@ -190,13 +195,14 @@ pub(super) struct HandOff {
 }
 
 impl HandOff {
-    pub(super) fn production(program: OsString) -> Option<Self> {
+    pub(super) fn production(program: OsString, args: Vec<OsString>) -> Option<Self> {
         Some(Self {
             systemd_run: OsString::from("systemd-run"),
             systemctl: OsString::from("systemctl"),
             cgroup: std::fs::read_to_string("/proc/self/cgroup").ok()?,
             uid: rustix::process::geteuid().as_raw(),
             program,
+            args,
             helper_budget: HELPER_BUDGET,
             start_budget: START_BUDGET,
             boot: RetryPolicy::DAEMON_BOOT,
@@ -213,7 +219,7 @@ impl HandOff {
     /// bound the socket.
     pub(super) async fn start(&self, unit: &str, socket: &Path) -> Start {
         let expand = supports_expand_environment(self.version().await);
-        let argv = systemd_run_argv(unit, &self.program, socket, expand);
+        let argv = systemd_run_argv(unit, &self.program, &self.args, socket, expand);
         let mut command = captured(&self.systemd_run);
         command.args(&argv);
         classify_start(
@@ -365,6 +371,7 @@ mod tests {
         let argv = systemd_run_argv(
             &unit,
             OsStr::new("/nix/store/x/bin/felis-daemon"),
+            &["serve".into()],
             &socket,
             true,
         );
@@ -400,12 +407,12 @@ mod tests {
     #[test]
     fn a_dollar_in_the_socket_is_doubled_only_where_the_manager_expands_it() {
         let socket = PathBuf::from("/tmp/felis$test/daemon.sock");
-        let expanded = systemd_run_argv("unit", OsStr::new("felis-daemon"), &socket, false);
+        let expanded = systemd_run_argv("unit", OsStr::new("felis-daemon"), &[], &socket, false);
         assert_eq!(
             expanded.last().unwrap().to_string_lossy(),
             "/tmp/felis$$test/daemon.sock"
         );
-        let literal = systemd_run_argv("unit", OsStr::new("felis-daemon"), &socket, true);
+        let literal = systemd_run_argv("unit", OsStr::new("felis-daemon"), &[], &socket, true);
         assert_eq!(
             literal.last().unwrap().to_string_lossy(),
             "/tmp/felis$test/daemon.sock"
