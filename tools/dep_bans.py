@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 USAGE = """usage: tools/dep_bans.py
-  checks every crate's production dependency closure against the
+  checks every crate's production dependency closure, or its direct
+  dependencies where the cell says "directly", against the
   "MUST NOT depend on" column of docs/reference/workspace.md
 """
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +85,10 @@ BANS: dict[str, tuple[str, ...]] = {
     "felis-cli": GPU_FREE,
 }
 
+DIRECT_BANS: dict[str, tuple[str, ...]] = {
+    "felis-client": ("felis-protocol", "felis-transport"),
+}
+
 
 def crate_names(tree: str) -> set[str]:
     lines = [line for line in tree.splitlines() if line and not line.startswith("[")]
@@ -94,8 +99,9 @@ def violations(bans: tuple[str, ...], tree: str) -> list[str]:
     return sorted(crate_names(tree).intersection(bans))
 
 
-def cargo_tree(crate: str) -> str:
+def cargo_tree(crate: str, *, direct: bool = False) -> str:
     cargo = os.environ.get("CARGO", "cargo")
+    depth = ["--depth", "1"] if direct else []
     result = subprocess.run(
         [
             cargo,
@@ -109,6 +115,7 @@ def cargo_tree(crate: str) -> str:
             "--all-features",
             "--prefix",
             "none",
+            *depth,
         ],
         cwd=ROOT,
         capture_output=True,
@@ -129,10 +136,15 @@ def check() -> int:
             print(
                 f"  inspect with: cargo tree -p {crate} -e normal,build --target all --all-features -i <crate>"
             )
+    for crate, bans in DIRECT_BANS.items():
+        found = violations(bans, cargo_tree(crate, direct=True))
+        if found:
+            failed = True
+            print(f"{crate} depends directly on banned crate(s): {', '.join(found)}")
     if failed:
         print('see the "MUST NOT depend on" column of docs/reference/workspace.md')
         return 1
-    print(f"dep-bans: {len(BANS)} crates clean")
+    print(f"dep-bans: {len(BANS) + len(DIRECT_BANS)} crates clean")
     return 0
 
 

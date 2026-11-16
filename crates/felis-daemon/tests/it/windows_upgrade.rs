@@ -273,7 +273,7 @@ fn attached_windows_reattach_through_the_hand_over_at_once() {
                     let pipe = daemon.pipe.clone();
                     tokio::spawn(async move {
                         // The transport drops with the predecessor.
-                        while window.next_frame().await.ok().flatten().is_some() {}
+                        while window.next_event().await.ok().flatten().is_some() {}
                         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
                         loop {
                             let attached = async {

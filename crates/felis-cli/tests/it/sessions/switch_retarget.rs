@@ -1,6 +1,5 @@
 use felis_client_core::protocol::PushMsg;
-use felis_client_core::{Offer, connect};
-use felis_protocol::{MessageKind, codec};
+use felis_client_core::{Event, Offer, connect};
 
 use super::*;
 
@@ -61,15 +60,12 @@ async fn switch_pushes_reattach_and_reports_only_queue_admission() {
 
     let pushed = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = gui
-                .reader
-                .next_frame()
+            let event = gui
+                .next_event()
                 .await
-                .expect("read frame")
+                .expect("read event")
                 .expect("daemon closed before Reattach");
-            if frame.kind == MessageKind::Push.as_u16()
-                && let Ok(PushMsg::Reattach { id }) = codec::decode::<PushMsg>(&frame.body)
-            {
+            if let Event::Push(PushMsg::Reattach { id }) = event {
                 return id;
             }
         }
@@ -260,18 +256,12 @@ async fn a_target_that_disconnects_after_queue_admission_keeps_the_switch_result
 
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = gui
-                .reader
-                .next_frame()
+            let event = gui
+                .next_event()
                 .await
-                .expect("read frame")
+                .expect("read event")
                 .expect("daemon closed before Reattach");
-            if frame.kind == MessageKind::Push.as_u16()
-                && matches!(
-                    codec::decode::<PushMsg>(&frame.body),
-                    Ok(PushMsg::Reattach { .. })
-                )
-            {
+            if matches!(event, Event::Push(PushMsg::Reattach { .. })) {
                 return;
             }
         }
@@ -355,16 +345,12 @@ async fn a_cross_daemon_retarget_reports_admission_without_landing() {
 
     let target = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = gui
-                .reader
-                .next_frame()
+            let event = gui
+                .next_event()
                 .await
-                .expect("read frame")
+                .expect("read event")
                 .expect("daemon closed before RetargetHost");
-            if frame.kind == MessageKind::Push.as_u16()
-                && let Ok(PushMsg::RetargetHost { target, .. }) =
-                    codec::decode::<PushMsg>(&frame.body)
-            {
+            if let Event::Push(PushMsg::RetargetHost { target, .. }) = event {
                 return target;
             }
         }
@@ -449,16 +435,12 @@ async fn window_retarget_without_a_carrier_heads_for_the_local_daemon() {
 
     let target = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = gui
-                .reader
-                .next_frame()
+            let event = gui
+                .next_event()
                 .await
-                .expect("read frame")
+                .expect("read event")
                 .expect("daemon closed before RetargetHost");
-            if frame.kind == MessageKind::Push.as_u16()
-                && let Ok(PushMsg::RetargetHost { target, .. }) =
-                    codec::decode::<PushMsg>(&frame.body)
-            {
+            if let Event::Push(PushMsg::RetargetHost { target, .. }) = event {
                 return target;
             }
         }
@@ -498,16 +480,12 @@ async fn an_in_window_retarget_reaches_the_stamped_daemon() {
 
     let target = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = gui
-                .reader
-                .next_frame()
+            let event = gui
+                .next_event()
                 .await
-                .expect("read frame")
+                .expect("read event")
                 .expect("daemon closed before RetargetHost");
-            if frame.kind == MessageKind::Push.as_u16()
-                && let Ok(PushMsg::RetargetHost { target, .. }) =
-                    codec::decode::<PushMsg>(&frame.body)
-            {
+            if let Event::Push(PushMsg::RetargetHost { target, .. }) = event {
                 return target;
             }
         }

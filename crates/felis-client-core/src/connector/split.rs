@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use felis_protocol::{
     codec::{Correlated, WireCodec},
-    messages::{ConnToDaemonMsg, Correlation, Directed, RequestId, StreamId},
+    convert::WireError,
+    messages::{
+        ConnToDaemonMsg, Correlation, Directed, InputMsg, RequestId, SessionToDaemonMsg, StreamId,
+    },
     minor::MinorGated,
 };
 use felis_transport::{
@@ -57,8 +60,25 @@ impl Shared {
 /// Why a send through an [`Outbox`] did not reach the queue.
 #[derive(Debug, Error)]
 pub enum SendError {
-    /// Unsendable as written. No id was issued and nothing was queued, so
-    /// the connection is still usable.
+    /// A field past its per-operation limit
+    /// ([`crate::protocol::limits`]). Nothing was sent, so the connection
+    /// is still usable.
+    #[error("{field} carried {len} {unit}, over the {cap} limit")]
+    OverLimit {
+        field: &'static str,
+        len: usize,
+        cap: usize,
+        unit: &'static str,
+    },
+    /// Needs a later protocol minor than the daemon speaks. Nothing was
+    /// sent.
+    #[error("{what} needs protocol minor {needs}; the daemon speaks {effective}")]
+    MinorTooOld {
+        what: &'static str,
+        needs: u16,
+        effective: u16,
+    },
+    /// Unsendable as written for any other reason. Nothing was sent.
     #[error("not sendable: {0}")]
     Invalid(TransportError),
     /// The connection has no id left to issue. Nothing was queued.
@@ -71,6 +91,34 @@ pub enum SendError {
     /// An earlier send was refused or failed; nothing is queued after it.
     #[error("the connection is lost")]
     Lost,
+}
+
+impl From<TransportError> for SendError {
+    fn from(err: TransportError) -> Self {
+        match err {
+            TransportError::Wire(WireError::OverLimit {
+                field,
+                len,
+                cap,
+                unit,
+            }) => Self::OverLimit {
+                field,
+                len,
+                cap,
+                unit,
+            },
+            TransportError::MinorTooOld {
+                what,
+                needs,
+                effective,
+            } => Self::MinorTooOld {
+                what,
+                needs,
+                effective,
+            },
+            other => Self::Invalid(other),
+        }
+    }
 }
 
 impl<R, W> Connection<R, W> {
@@ -195,6 +243,25 @@ impl Outbox {
         self.inner.shared.lose();
     }
 
+    /// Queue input, coalescing it with a queued value it supersedes.
+    ///
+    /// # Errors
+    /// As [`Self::send`]; [`SendError::OverLimit`] and
+    /// [`SendError::MinorTooOld`] queue nothing.
+    pub fn send_input(&self, msg: &InputMsg) -> Result<(), SendError> {
+        self.gate(msg)?;
+        self.send(OutgoingFrame::input(msg)?)
+    }
+
+    /// Queue a session-family message: resize, scroll, theme, detach.
+    ///
+    /// # Errors
+    /// As [`Self::send_input`].
+    pub fn send_session(&self, msg: &SessionToDaemonMsg) -> Result<(), SendError> {
+        self.gate(msg)?;
+        self.send(OutgoingFrame::ordered(msg)?)
+    }
+
     /// Queue a frame that needs no id.
     ///
     /// # Errors
@@ -251,7 +318,7 @@ impl Outbox {
         let mut driver = self.lock_driver();
         driver.cancel_stream(stream_id);
         let frame = OutgoingFrame::ordered(&ConnToDaemonMsg::Cancel { stream_id })
-            .map_err(SendError::Invalid)?;
+            .map_err(SendError::from)?;
         let pushed = self.push(&mut self.inner.shared.queue(), frame);
         drop(driver);
         pushed
@@ -269,14 +336,19 @@ impl Outbox {
     /// Checked before an id is issued: a frame refused after the
     /// allocation would leave the daemon a skipped id.
     fn check<M: WireCodec + MinorGated>(&self, msg: &M) -> Result<(), SendError> {
-        WireCodec::validate(msg).map_err(|err| SendError::Invalid(err.into()))?;
+        WireCodec::validate(msg).map_err(|err| SendError::from(TransportError::from(err)))?;
+        self.gate(msg)
+    }
+
+    /// The writer would refuse the frame and lose the connection with it.
+    fn gate<M: MinorGated>(&self, msg: &M) -> Result<(), SendError> {
         let requires = msg.requires();
         if requires.minor > self.inner.effective_minor {
-            return Err(SendError::Invalid(TransportError::MinorTooOld {
+            return Err(SendError::MinorTooOld {
                 what: requires.what,
                 needs: requires.minor,
                 effective: self.inner.effective_minor,
-            }));
+            });
         }
         Ok(())
     }
@@ -290,7 +362,7 @@ impl Outbox {
             Ok(frame) => frame,
             Err(err) => {
                 self.inner.shared.lose();
-                return Err(SendError::Invalid(err));
+                return Err(err.into());
             }
         };
         self.push(&mut self.inner.shared.queue(), frame)

@@ -344,11 +344,11 @@ pub fn check_value_minor(
 }
 
 pub struct Connection<R = ReadHalf, W = WriteHalf> {
-    pub reader: FrameReader<R>,
-    pub writer: FrameWriter<W>,
+    pub(crate) reader: FrameReader<R>,
+    pub(crate) writer: FrameWriter<W>,
     /// One driver per connection, wherever the reading happens: the GUI
     /// runs its own reader loop over it.
-    pub driver: ClientDriver,
+    pub(crate) driver: ClientDriver,
     /// Frames read past while waiting for a correlated reply, in
     /// arrival order; [`Self::next_frame`] takes them first so a verb on
     /// a streaming connection never consumes the stream's items.
@@ -415,9 +415,11 @@ impl<R, W> Connection<R, W> {
     }
 
     /// The halves, the driver, and the frames read past while a verb
-    /// waited, which come before anything still on the reader.
-    #[cfg(feature = "json")]
-    pub(crate) fn into_parts(
+    /// waited, which come before anything still on the reader: for a
+    /// tool that forwards or records frames unchanged rather than acting
+    /// on them.
+    #[must_use]
+    pub fn into_parts(
         self,
     ) -> (
         FrameReader<R>,
@@ -705,7 +707,7 @@ where
     /// Every reader on this connection must come through here, not
     /// `reader` directly, or it skips frames parked while a verb was
     /// outstanding.
-    pub async fn next_frame(&mut self) -> Result<Option<OwnedFrame>, ConnectError> {
+    pub(crate) async fn next_frame(&mut self) -> Result<Option<OwnedFrame>, ConnectError> {
         if let Some(frame) = self.pending.pop_front() {
             return Ok(Some(frame));
         }

@@ -23,8 +23,18 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   image or push message, a request's reply or refusal, a stream's item or terminal), decoded through the connection's
   driver. `Connection::into_split` gives a client that reads and sends on different tasks an `EventReader`, a clonable
   `Outbox` that issues request and stream ids and queues sends without awaiting, and an `EventWriter` pump.
+- **Library**: `felis-client-core`'s `Outbox::send_input` and `Outbox::send_session` queue a typed input or session
+  message. A send over a per-operation limit fails with `SendError::OverLimit` and one the daemon is too old for with
+  `SendError::MinorTooOld`; `protocol::limits` holds the limits a client shapes its input to.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
+
+### Removed
+
+- **Library**: `felis-client-core` no longer exports `begin_stream`, `open_stream` or `OpenStreamError`, and
+  `Connection`'s `reader`, `writer` and `driver` fields and `next_frame` are private: a client reads through
+  `next_event` and opens streams through `Outbox::open_stream` or the connection's verbs, and `Connection::into_parts`
+  hands a frame-forwarding tool the raw halves.
 
 ### Fixed
 

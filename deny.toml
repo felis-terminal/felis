@@ -65,8 +65,8 @@ deny = [
     "felis-render-core",
     "felis-render-wgpu",
     "felis-cli",
-    "felis-client",
     # dev
+    "felis-client",
     "felis-workspace-tests",
   ], reason = "edge not in the crate map" },
   { crate = "felis-vt", wrappers = [
@@ -84,9 +84,8 @@ deny = [
     "felis-client-core",
     "felis-render-core",
     "felis-render-wgpu",
-    "felis-cli",
-    "felis-client",
     # dev
+    "felis-client",
     "felis-pty",
   ], reason = "edge not in the crate map" },
   { crate = "felis-pty", wrappers = [
@@ -99,6 +98,7 @@ deny = [
     "felis-daemon",
     "felis-client-core",
     "felis-cli",
+    # dev
     "felis-client",
   ], reason = "edge not in the crate map" },
   { crate = "felis-daemon", wrappers = [

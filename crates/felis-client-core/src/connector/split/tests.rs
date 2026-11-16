@@ -1,10 +1,10 @@
 use std::time::Duration;
 
 use felis_protocol::{
-    ConnectionMode, codec,
+    ConnectionMode, MinorGated as _, codec,
     messages::{
-        ConnToClientMsg, Correlation, GridMsg, MAX_SEARCH_PATTERN_BYTES, OpsToClientMsg,
-        OpsToDaemonMsg, RequestId, SearchOptions, SearchSource, SearchToClientMsg,
+        ConnToClientMsg, Correlation, GridMsg, InputMsg, MAX_PASTE_BYTES, MAX_SEARCH_PATTERN_BYTES,
+        OpsToClientMsg, OpsToDaemonMsg, RequestId, SearchOptions, SearchSource, SearchToClientMsg,
         SearchToDaemonMsg, SessionToDaemonMsg, StreamErrorReason, Subject,
     },
 };
@@ -29,11 +29,15 @@ type PeerWrite = FrameWriter<WriteHalf<DuplexStream>>;
 /// An attached window connection split three ways, and the daemon's end
 /// of its wire.
 fn attached_window() -> (Split, PeerRead, PeerWrite) {
+    attached_window_at(felis_protocol::PROTOCOL_MINOR)
+}
+
+fn attached_window_at(effective_minor: u16) -> (Split, PeerRead, PeerWrite) {
     let (client, peer) = tokio::io::duplex(64 * 1024);
     let (read, write) = tokio::io::split(client);
     let mut conn = Connection::from_halves(
         FrameReader::new(read),
-        FrameWriter::at_build_minor(write),
+        FrameWriter::new(write, effective_minor),
         ConnectionMode::Window,
     );
     conn.driver.attached();
@@ -208,7 +212,7 @@ fn an_unsendable_request_takes_no_id() {
 
     assert!(matches!(
         outbox.open_stream(&query(&too_long), OpenFrom::Attached),
-        Err(SendError::Invalid(_))
+        Err(SendError::OverLimit { .. })
     ));
     let opened = outbox
         .open_stream(&query("x"), OpenFrom::Attached)
@@ -221,7 +225,7 @@ fn an_unsendable_request_takes_no_id() {
 #[tokio::test]
 async fn a_full_queue_loses_the_connection_for_every_later_send_and_the_reader() {
     let ((mut reader, outbox, _writer), _peer_read, _peer_write) = attached_window();
-    let paste = felis_protocol::messages::InputMsg::Paste(vec![b'x'; 64 * 1024]);
+    let paste = InputMsg::Paste(vec![b'x'; 64 * 1024]);
     let full = loop {
         match outbox.send(OutgoingFrame::input(&paste).unwrap()) {
             Ok(()) => {}
@@ -305,4 +309,44 @@ fn request_ids_are_issued_by_the_shared_driver() {
         outbox.request(&OpsToDaemonMsg::List).unwrap(),
         RequestId::new(1).unwrap()
     );
+}
+
+#[test]
+fn an_over_limit_paste_is_refused_with_its_limit_and_queues_nothing() {
+    let ((_reader, outbox, writer), _peer_read, _peer_write) = attached_window();
+    let paste = InputMsg::Paste(vec![b'x'; MAX_PASTE_BYTES + 1]);
+
+    match outbox.send_input(&paste) {
+        Err(SendError::OverLimit { len, cap, .. }) => {
+            assert_eq!((len, cap), (MAX_PASTE_BYTES + 1, MAX_PASTE_BYTES));
+        }
+        other => panic!("expected OverLimit, got {other:?}"),
+    }
+    assert!(!outbox.is_lost());
+    assert!(writer.try_next().is_none());
+}
+
+#[test]
+fn input_the_daemon_predates_is_refused_and_queues_nothing() {
+    let ((_reader, outbox, writer), _peer_read, _peer_write) = attached_window_at(2);
+    let announce = InputMsg::AnnounceOutput { enabled: true };
+
+    match outbox.send_input(&announce) {
+        Err(SendError::MinorTooOld {
+            needs, effective, ..
+        }) => assert_eq!((needs, effective), (announce.requires().minor, 2)),
+        other => panic!("expected MinorTooOld, got {other:?}"),
+    }
+    assert!(!outbox.is_lost());
+    assert!(writer.try_next().is_none());
+}
+
+#[test]
+fn a_session_message_is_queued_as_its_family() {
+    let ((_reader, outbox, writer), _peer_read, _peer_write) = attached_window();
+    outbox.send_session(&SessionToDaemonMsg::Detach).unwrap();
+
+    let frame = writer.try_next().expect("queued");
+    let detach: SessionToDaemonMsg = codec::decode(&*frame.frame().body()).unwrap();
+    assert_eq!(detach, SessionToDaemonMsg::Detach);
 }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from dep_bans import BANS, OS, ROOT, violations
+from dep_bans import BANS, DIRECT_BANS, OS, ROOT, violations
 
 FIXTURE = """\
 felis-protocol v0.2.0 (/src/crates/felis-protocol)
@@ -40,4 +40,4 @@ def test_violations(bans, expected):
 
 def test_bans_name_only_crates_present_in_the_workspace():
     present = {p.name for p in (ROOT / "crates").glob("felis-*")}
-    assert sorted(set(BANS) - present) == []
+    assert sorted((set(BANS) | set(DIRECT_BANS)) - present) == []

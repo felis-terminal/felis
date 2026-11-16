@@ -30,7 +30,7 @@ pub enum OpenFrom {
 
 /// Why an open never reached a live stream.
 #[derive(Debug, Error)]
-pub enum OpenStreamError<E> {
+pub(crate) enum OpenStreamError<E> {
     /// The body is unsendable as written. No id was issued and no byte
     /// left, so the connection is still usable.
     #[error("the opening request is not sendable: {0}")]
@@ -50,7 +50,10 @@ pub enum OpenStreamError<E> {
 ///
 /// # Errors
 /// [`DriverError::SequenceExhausted`] when no id is left.
-pub fn begin_stream(driver: &mut ClientDriver, from: OpenFrom) -> Result<StreamId, DriverError> {
+pub(crate) fn begin_stream(
+    driver: &mut ClientDriver,
+    from: OpenFrom,
+) -> Result<StreamId, DriverError> {
     let id = driver.open_stream()?;
     if from == OpenFrom::Setup {
         driver.observing();
@@ -63,7 +66,7 @@ pub fn begin_stream(driver: &mut ClientDriver, from: OpenFrom) -> Result<StreamI
 ///
 /// # Errors
 /// See [`OpenStreamError`].
-pub async fn open_stream<M, W, E>(
+pub(crate) async fn open_stream<M, W, E>(
     writer: &mut FrameWriter<W>,
     msg: &M,
     begin: impl FnOnce() -> Result<StreamId, E>,

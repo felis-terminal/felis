@@ -52,7 +52,7 @@ pub mod shadow;
 #[cfg(feature = "native")]
 pub mod spawn;
 #[cfg(feature = "native")]
-pub mod stream;
+mod stream;
 #[cfg(test)]
 mod test_support;
 pub mod viewport;
@@ -99,4 +99,4 @@ pub use shadow::{ShadowError, ShadowScreen};
 #[cfg(feature = "native")]
 pub use spawn::{SpawnConnectError, connect_or_spawn_daemon, installed_daemon};
 #[cfg(feature = "native")]
-pub use stream::{OpenFrom, OpenStreamError, begin_stream, open_stream};
+pub use stream::OpenFrom;

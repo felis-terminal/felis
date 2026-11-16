@@ -242,7 +242,10 @@ fn land_switch_at(
 }
 
 fn input_frame(msg: &InputMsg) -> felis_transport::CheckedFrame {
-    OutgoingFrame::input(msg).expect("encodes").frame().clone()
+    felis_client_core::OutgoingFrame::input(msg)
+        .expect("encodes")
+        .frame()
+        .clone()
 }
 
 mod announce;
