@@ -45,6 +45,8 @@ pub mod roster;
 pub mod selection;
 pub mod session_id;
 #[cfg(feature = "native")]
+pub mod sessions;
+#[cfg(feature = "native")]
 pub mod shader_clock;
 #[cfg(feature = "native")]
 pub mod shader_events;

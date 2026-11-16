@@ -4,7 +4,6 @@
 //! `spawn` auto-spawns the daemon; every other verb exits 2 on a cold socket.
 
 mod attachment;
-mod driver;
 mod mouse;
 mod mutate;
 mod read;
@@ -25,9 +24,9 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::Subcommand;
 use clap::builder::TypedValueParser as _;
-use felis_client_core::protocol::{InfoOutcome, ResolvedId, SessionInfo, SwitchScope};
 use felis_client_core::protocol::{ObserverKind, RegionSource, SearchOptions, SearchSource};
-use felis_client_core::{CarrierConnection, Connection, Reconnector};
+use felis_client_core::protocol::{ResolvedId, SessionInfo, SwitchScope};
+use felis_client_core::{CarrierConnection, Connection, Reconnector, sessions};
 use felis_protocol::convert::WireError;
 use felis_protocol::messages::{
     MAX_PASTE_BYTES, MAX_RAW_INPUT_BYTES, MAX_SEARCH_PATTERN_BYTES, Validate, check_limit,
@@ -37,7 +36,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use self::attachment::{cmd_switch, require_switch_from};
 use self::mutate::{
     SendSteps, WaitParams, cmd_evict, cmd_kill, cmd_send, cmd_tag, collect_send_payload,
-    parse_env_pair, spawn_args_for, spawn_on, wire_steps,
+    parse_env_pair, send_plan, spawn_args_for, spawn_on,
 };
 use self::read::{RowEncoding, cmd_capture, cmd_info, cmd_list, cmd_search};
 use crate::cli_output::{ErrorKind, Format, PointFormat, Reporter, StreamFormat, stdoutln};
@@ -85,37 +84,19 @@ fn prefix_failure(out: &Reporter, err: &crate::SessionPrefixError) -> i32 {
     out.fail(ErrorKind::from_prefix_error(err), err)
 }
 
-/// One session's row and its display prefix, both resolved against the
-/// daemon's pool in one `Ops::Info` reply.
-async fn session_info_by_prefix<R, W>(
-    conn: &mut Connection<R, W>,
-    out: &Reporter,
-    id_prefix: &str,
-) -> Result<(SessionInfo, String), i32>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let outcome = conn
-        .session_info(id_prefix.to_owned())
-        .await
-        .map_err(|e| out.fail(ErrorKind::Protocol, format!("session info: {e}")))?;
-    match outcome {
-        InfoOutcome::Found { session, short_id } => Ok((*session, short_id)),
-        InfoOutcome::NoMatch => Err(prefix_failure(
-            out,
-            &crate::SessionPrefixError::NoMatch {
-                prefix: id_prefix.to_owned(),
-            },
-        )),
-        InfoOutcome::Ambiguous { matches } => Err(prefix_failure(
-            out,
-            &crate::SessionPrefixError::Ambiguous {
-                prefix: id_prefix.to_owned(),
-                matches: matches as usize,
-            },
-        )),
-    }
+/// The one mapping of a failed session verb to its kind and message.
+fn session_failure(out: &Reporter, verb: &str, err: &sessions::Error) -> i32 {
+    let kind = match err {
+        sessions::Error::Prefix(e) => return prefix_failure(out, e),
+        sessions::Error::Lookup(_) | sessions::Error::Shared => ErrorKind::Protocol,
+        sessions::Error::Connect(e) => ErrorKind::from_connect_error(e),
+        sessions::Error::Closed | sessions::Error::Stalled(_) => ErrorKind::DaemonLost,
+        sessions::Error::Failed(failure) => ErrorKind::from_stream_reason(failure.reason),
+        sessions::Error::InvalidPrefix(_) | sessions::Error::Refused { .. } => {
+            ErrorKind::InvalidRequest
+        }
+    };
+    out.fail(kind, format!("{verb}: {err}"))
 }
 
 #[derive(Debug, Subcommand)]
@@ -568,7 +549,7 @@ pub(crate) fn plan(op: SessionOp, target: &Reconnector) -> ControlFlow<i32, Plan
             if let Err(code) = refuse_breach(&out, "send", check_limit(field, len, cap)) {
                 return ControlFlow::Break(code);
             }
-            let built = match wire_steps(&out, bytes, raw, &steps.0) {
+            let built = match send_plan(&out, bytes, raw, &steps.0) {
                 Ok(built) => built,
                 Err(code) => return ControlFlow::Break(code),
             };

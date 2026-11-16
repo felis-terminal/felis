@@ -1,48 +1,21 @@
 use std::io::Read;
-use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use felis_client_core::protocol::{
-    InputMsg, OpsToClientMsg, SendOutcome, SendRefusal, SendStep as WireStep, SessionHex, StreamId,
-};
-use felis_client_core::{
-    Carrier, ConnectError, Connection, Reconnector, check_session_addressed, spawn_args_from_cli,
-};
+use felis_client_core::protocol::{SendRefusal, SessionHex};
+use felis_client_core::sessions::{self, PayloadKind, PlanError, SendPlan, StepOrigin, WaitEnd};
+use felis_client_core::{Carrier, ConnectError, Connection, Reconnector, spawn_args_from_cli};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::mouse::MouseArg;
-use super::{
-    driver::{DrainTick, Drained, Stall, drain_frames, ops_item},
-    prefix_failure, require_resolved, session_info_by_prefix,
-};
+use super::require_resolved;
 use crate::cli_output::{ErrorKind, Reporter, SessionRef, TagResult, stdoutln};
-
-/// `Some(exit code)` when a payload is larger than the daemon would
-/// ever admit. `--raw` rides `KeyBytes`, which the session's whole
-/// input budget bounds; anything else is a paste, which must leave room
-/// for its bracketing.
-pub(super) fn over_limit_payload(out: &Reporter, len: usize, raw: bool) -> Option<i32> {
-    use felis_protocol::limits::{MAX_PASTE_BYTES, PTY_INPUT_BUDGET};
-
-    let (limit, kind) = if raw {
-        (PTY_INPUT_BUDGET, "--raw payload")
-    } else {
-        (MAX_PASTE_BYTES, "paste")
-    };
-    (len > limit).then(|| {
-        out.fail(
-            ErrorKind::InvalidRequest,
-            format!("send: {kind} is {len} bytes, past the daemon's {limit}-byte limit"),
-        )
-    })
-}
 
 pub(super) async fn cmd_send<R, W>(
     mut conn: Connection<R, W>,
     out: &Reporter,
     id_prefix: &str,
-    (wire, origins): (Vec<WireStep>, Vec<StepOrigin>),
+    plan: SendPlan,
     steps: &[SendStep],
     wait: Option<WaitParams>,
 ) -> Result<i32>
@@ -50,200 +23,88 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    // An empty payload still resolves the target, so a caller learns
-    // the full id; pasting nothing is a no-op, so nothing is sent.
-    // `--key`, `--mouse` and `--wait` still take the full path.
-    if wire.is_empty() && wait.is_none() {
-        let (session, _short_id) = match session_info_by_prefix(&mut conn, out, id_prefix).await {
-            Ok(v) => v,
-            Err(code) => return Ok(code),
-        };
-        out.result(&SessionRef::new(session.id));
-        return Ok(0);
-    }
-
-    if let Err(e) = check_session_addressed(conn.effective_minor) {
-        return Ok(out.fail(ErrorKind::Unsupported, format!("send: {e}")));
-    }
-    let wrote_input = !wire.is_empty();
-    let timeout_secs = wait.as_ref().and_then(|params| params.timeout);
-    let deadline = crate::timeout_deadline(timeout_secs);
-
     let Some(params) = wait else {
-        let outcome = match conn.send_steps(id_prefix.to_owned(), wire).await {
-            Ok(outcome) => outcome,
-            Err(e) => {
-                return Ok(out.fail(ErrorKind::from_connect_error(&e), format!("send: {e}")));
-            }
-        };
-        return Ok(match outcome {
-            SendOutcome::Sent { id } => {
+        // An empty payload still resolves the target, so a caller
+        // learns the full id.
+        return Ok(match sessions::send(&mut conn, id_prefix, plan).await {
+            Ok(id) => {
                 out.result(&SessionRef::new(id));
                 0
             }
-            refused => report_refusal(out, id_prefix, &refused, &origins, steps),
+            Err(err) => send_failure(out, &err, steps),
         });
     };
-
-    // The daemon registers the watch before it writes the first step,
-    // so the `D` mark of even an instantly-finishing command reaches
-    // this stream.
-    let stream = match conn.open_send_and_wait(id_prefix.to_owned(), wire).await {
-        Ok(stream) => stream,
-        Err(e) => {
-            return Ok(out.fail(ErrorKind::from_connect_error(&e), format!("send: {e}")));
-        }
-    };
-    let outcome = match wait_for_command_end(&mut conn, out, stream, params.timeout, deadline).await
-    {
-        Ok(o) => o,
-        Err(code) => return Ok(code),
-    };
-    Ok(match outcome {
-        WaitOutcome::Refused(refused) => report_refusal(out, id_prefix, &refused, &origins, steps),
-        WaitOutcome::NotTaken if wrote_input => out.fail(
-            ErrorKind::Timeout,
-            format!(
-                "send: the session did not take the input within {}s — its child \
-                 is not reading its stdin",
-                timeout_secs.unwrap_or(0)
+    let wrote_input = !plan.is_empty();
+    let deadline = crate::timeout_deadline(params.timeout);
+    let secs = params.timeout.unwrap_or(0);
+    Ok(
+        match sessions::send_and_wait(&mut conn, id_prefix, plan, deadline).await {
+            Ok(WaitEnd::NotTaken) if wrote_input => out.fail(
+                ErrorKind::Timeout,
+                format!(
+                    "send: the session did not take the input within {secs}s — its child \
+                     is not reading its stdin"
+                ),
             ),
-        ),
-        // Nothing to take: the deadline only bounded the watch.
-        WaitOutcome::NotTaken => report_wait_outcome(
-            out,
-            &WaitEnd::TimedOut {
-                secs: timeout_secs.unwrap_or(0),
-            },
-        ),
-        WaitOutcome::Ended(end) => report_wait_outcome(out, &end),
-    })
+            // Nothing to take: the deadline only bounded the watch.
+            Ok(WaitEnd::NotTaken) => report_wait_outcome(out, WaitEnd::TimedOut, secs),
+            Ok(end) => report_wait_outcome(out, end, secs),
+            Err(err) => send_failure(out, &err, steps),
+        },
+    )
 }
 
-/// Which command-line argument a wire step came from, so a refusal
-/// names what the caller typed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StepOrigin {
-    Payload,
-    /// An index into the `--key` / `--mouse` steps.
-    Arg(usize),
-}
-
-/// The payload, then each `--key` and `--mouse` argument as steps of
-/// its own: under `?2004` the daemon brackets a whole paste, and a
-/// keystroke inside the brackets is literal paste data. Built before
-/// dialing, so a request no daemon would take fails as one.
-pub(super) fn wire_steps(
+/// The payload, then each `--key` and `--mouse` argument in order.
+/// Built before dialing, so a request no daemon would take fails as
+/// one.
+pub(super) fn send_plan(
     out: &Reporter,
     bytes: Vec<u8>,
     raw: bool,
     steps: &[SendStep],
-) -> Result<(Vec<WireStep>, Vec<StepOrigin>), i32> {
-    use felis_protocol::limits::MAX_SEND_STEPS;
-    use felis_protocol::messages::Validate as _;
-
-    if let Some(code) = over_limit_payload(out, bytes.len(), raw) {
-        return Err(code);
-    }
-
-    let mut wire = Vec::new();
-    let mut origins = Vec::new();
-    if !bytes.is_empty() {
-        wire.push(if raw {
-            WireStep::Raw(bytes)
-        } else {
-            WireStep::Paste(bytes)
-        });
-        origins.push(StepOrigin::Payload);
-    }
-    for (index, step) in steps.iter().enumerate() {
-        match step {
-            SendStep::Key(chord) => {
-                let event = chord_key_event(chord);
-                // A chord the daemon would refuse fails here, with the
-                // chord as typed, before the request is written.
-                if let Err(e) = InputMsg::Key(event.clone()).validate() {
-                    return Err(out.fail(
-                        ErrorKind::InvalidRequest,
-                        format!("send: --key {chord}: {e}"),
-                    ));
-                }
-                wire.push(WireStep::Key(event));
-                origins.push(StepOrigin::Arg(index));
-            }
-            SendStep::Mouse(arg) => {
-                for event in arg.events() {
-                    wire.push(WireStep::Mouse(event));
-                    origins.push(StepOrigin::Arg(index));
-                }
-            }
+) -> Result<SendPlan, i32> {
+    let kind = if raw {
+        PayloadKind::Raw
+    } else {
+        PayloadKind::Paste
+    };
+    let invalid = |message: String| out.fail(ErrorKind::InvalidRequest, message);
+    let mut plan = SendPlan::new(bytes, kind).map_err(|e| invalid(format!("send: {e}")))?;
+    for step in steps {
+        let pushed = match step {
+            SendStep::Key(chord) => plan.key(chord),
+            SendStep::Mouse(arg) => plan.mouse(arg.events()),
+        };
+        match pushed {
+            Ok(()) => {}
+            Err(e @ PlanError::Key(_)) => return Err(invalid(format!("send: {step}: {e}"))),
+            Err(e) => return Err(invalid(format!("send: {e}"))),
         }
     }
-    if wire.len() > MAX_SEND_STEPS {
-        return Err(out.fail(
-            ErrorKind::InvalidRequest,
-            format!(
-                "send: {} steps, past the daemon's {MAX_SEND_STEPS}-step limit",
-                wire.len()
-            ),
-        ));
-    }
-    Ok((wire, origins))
+    Ok(plan)
 }
 
-/// A send that wrote nothing: an unresolved prefix, or a request the
-/// daemon refused before its first step.
-fn report_refusal(
-    out: &Reporter,
-    id_prefix: &str,
-    outcome: &SendOutcome,
-    origins: &[StepOrigin],
-    steps: &[SendStep],
-) -> i32 {
-    let (reason, step, detail) = match outcome {
-        SendOutcome::NoMatch => {
-            return prefix_failure(
-                out,
-                &crate::SessionPrefixError::NoMatch {
-                    prefix: id_prefix.to_owned(),
-                },
-            );
-        }
-        SendOutcome::Ambiguous { matches } => {
-            return prefix_failure(
-                out,
-                &crate::SessionPrefixError::Ambiguous {
-                    prefix: id_prefix.to_owned(),
-                    matches: *matches as usize,
-                },
-            );
-        }
-        SendOutcome::Refused {
-            reason,
-            step,
-            detail,
-        } => (*reason, *step, detail),
-        // Not a refusal; no caller passes one.
-        SendOutcome::Sent { id } => {
-            out.result(&SessionRef::new(*id));
-            return 0;
-        }
+/// A send that failed before the session took it, or a wait that broke.
+fn send_failure(out: &Reporter, err: &sessions::Error, steps: &[SendStep]) -> i32 {
+    let sessions::Error::Refused {
+        reason,
+        origin,
+        detail,
+    } = err
+    else {
+        return super::session_failure(out, "send", err);
     };
-    if reason == SendRefusal::SessionEnded {
+    if *reason == SendRefusal::SessionEnded {
         return out.fail(
             ErrorKind::SessionEnded,
             "send: the session ended before it took the input",
         );
     }
-    let arg = step
-        .and_then(|step| origins.get(step as usize))
-        .and_then(|origin| match origin {
-            StepOrigin::Arg(index) => steps.get(*index),
-            StepOrigin::Payload => None,
-        });
-    let message = match arg {
-        Some(SendStep::Mouse(arg)) => format!("send: --mouse {arg}: {detail}"),
-        Some(SendStep::Key(chord)) => format!("send: --key {chord}: {detail}"),
+    let message = match origin.and_then(|origin| match origin {
+        StepOrigin::Arg(index) => steps.get(index),
+        StepOrigin::Payload => None,
+    }) {
+        Some(step) => format!("send: {step}: {detail}"),
         None => format!("send: {detail}"),
     };
     out.fail(ErrorKind::InvalidRequest, message)
@@ -258,6 +119,15 @@ pub(super) struct WaitParams {
 pub(crate) enum SendStep {
     Key(felis_client_core::Chord),
     Mouse(MouseArg),
+}
+
+impl std::fmt::Display for SendStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key(chord) => write!(f, "--key {chord}"),
+            Self::Mouse(arg) => write!(f, "--mouse {arg}"),
+        }
+    }
 }
 
 /// `--key` and `--mouse` in command-line order. The derive would collect
@@ -350,159 +220,17 @@ pub(super) fn parse_chord_arg(s: &str) -> Result<felis_client_core::Chord, Strin
     s.parse().map_err(|e| format!("{e}"))
 }
 
-/// The wire form of one `--key` chord, so a GUI keystroke and a chord
-/// reach the daemon's encoder as the same kind of fact.
-pub(super) fn chord_key_event(
-    chord: &felis_client_core::Chord,
-) -> felis_client_core::protocol::KeyEvent {
-    use felis_client_core::KeyCode;
-    use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation};
-
-    let (key, text) = match &chord.key {
-        KeyCode::Named(n) => (Key::Named(*n), None),
-        KeyCode::Character(s) => {
-            // The parser folds `A` to `shift+a`; a keyboard reports that
-            // keystroke as `A`, and its composed text is `A`.
-            let s =
-                if chord.mods.shift_key() && s.len() == 1 && s.as_bytes()[0].is_ascii_lowercase() {
-                    s.to_ascii_uppercase()
-                } else {
-                    s.clone()
-                };
-            // `text` is the OS-composed text a real keyboard would
-            // deliver: absent under Ctrl/Alt/Super, where the encoder
-            // derives control bytes / escape forms itself.
-            let composed =
-                (!chord.mods.control_key() && !chord.mods.alt_key() && !chord.mods.super_key())
-                    .then(|| s.clone());
-            (Key::Character(s), composed)
-        }
-    };
-    KeyEvent {
-        key,
-        text,
-        mods: chord.mods,
-        kind: KeyEventKind::Press,
-        // A chord names no side of the keyboard, and DECKPAM is the only
-        // encoding a location changes.
-        location: KeyLocation::Standard,
-        unshifted: None,
-        base_layout: None,
-    }
-}
-
-enum WaitOutcome {
-    Ended(WaitEnd),
-    /// The deadline passed before the session took the input.
-    NotTaken,
-    /// The daemon wrote nothing; the stream's first item says why.
-    Refused(SendOutcome),
-}
-
-/// How a wait on a send the session took ended.
-enum WaitEnd {
-    /// `exit_code` is `None` for a bare `OSC 133 ; D`.
-    Completed {
-        id: u128,
-        exit_code: Option<u32>,
-    },
-    TimedOut {
-        secs: u64,
-    },
-    SessionEnded,
-}
-
-/// Drain the `SendAndWait` stream to its `Mark`. `Err(code)` is
-/// transport failure; timeout and session end are data. The caller's
-/// `deadline` bounds the whole stream, the send's admission included.
-async fn wait_for_command_end<R, W>(
-    conn: &mut Connection<R, W>,
-    out: &Reporter,
-    stream: StreamId,
-    timeout: Option<u64>,
-    deadline: Option<tokio::time::Instant>,
-) -> Result<WaitOutcome, i32>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let mut sent: Option<u128> = None;
-    let mut eof = false;
-    let mut failed = false;
-    let mut settled: Option<WaitOutcome> = None;
-    drain_frames(
-        conn,
-        stream,
-        deadline,
-        std::time::Duration::from_secs(1),
-        ops_item,
-        |tick| match tick {
-            // A quiet second is the normal case while the command runs.
-            DrainTick::TimedOut => Stall::Retry,
-            DrainTick::DeadlineExceeded => Stall::Stop,
-            DrainTick::Eof => {
-                eof = true;
-                Stall::Stop
-            }
-            DrainTick::Error(e) => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                format!("wait: connection error: {e}"),
-            )),
-            DrainTick::Corrupt(err) => Stall::Fail(out.fail(
-                ErrorKind::Protocol,
-                format!("wait: daemon sent an unreadable frame: {err}"),
-            )),
-        },
-        |msg| match msg {
-            Drained::Item(OpsToClientMsg::WaitSent {
-                outcome: SendOutcome::Sent { id },
-            }) => {
-                sent = Some(id);
-                ControlFlow::Continue(())
-            }
-            Drained::Item(OpsToClientMsg::WaitSent { outcome }) => {
-                settled = Some(WaitOutcome::Refused(outcome));
-                ControlFlow::Break(())
-            }
-            Drained::Item(OpsToClientMsg::Mark { exit_code }) => {
-                settled = sent.map(|id| WaitOutcome::Ended(WaitEnd::Completed { id, exit_code }));
-                ControlFlow::Continue(())
-            }
-            Drained::Item(_) => ControlFlow::Continue(()),
-            Drained::End { .. } => ControlFlow::Break(()),
-            // The daemon ends the watch `Unavailable` when the session
-            // ends with no mark.
-            Drained::Failed { .. } => {
-                failed = true;
-                ControlFlow::Break(())
-            }
-        },
-    )
-    .await?;
-    Ok(settled.unwrap_or_else(|| {
-        if eof || failed {
-            WaitOutcome::Ended(WaitEnd::SessionEnded)
-        } else if sent.is_none() {
-            WaitOutcome::NotTaken
-        } else {
-            WaitOutcome::Ended(WaitEnd::TimedOut {
-                secs: timeout.unwrap_or(0),
-            })
-        }
-    }))
-}
-
 /// `0` a command completed (its exit code goes to stdout, never this
 /// process's status), `1` timeout or session end. Human framing prints
 /// the code in decimal, `-` for a bare `D`; the result object carries
 /// `exit_code`, omitted for a bare `D`.
-fn report_wait_outcome(out: &Reporter, outcome: &WaitEnd) -> i32 {
-    match outcome {
+fn report_wait_outcome(out: &Reporter, end: WaitEnd, secs: u64) -> i32 {
+    match end {
         WaitEnd::Completed { id, exit_code } => {
             if out.machine() {
                 out.result(&SessionRef {
-                    exit_code: *exit_code,
-                    ..SessionRef::new(*id)
+                    exit_code,
+                    ..SessionRef::new(id)
                 });
             } else {
                 match exit_code {
@@ -512,7 +240,7 @@ fn report_wait_outcome(out: &Reporter, outcome: &WaitEnd) -> i32 {
             }
             0
         }
-        WaitEnd::TimedOut { secs } => out.fail(
+        WaitEnd::NotTaken | WaitEnd::TimedOut => out.fail(
             ErrorKind::Timeout,
             format!("wait: no command completed within {secs}s"),
         ),
