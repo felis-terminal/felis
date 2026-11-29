@@ -1,0 +1,12 @@
+{
+  "minors": [
+    {
+      "minor": 1,
+      "version": 1
+    }
+  ],
+  "type": "hello",
+  "versions": [
+    1
+  ]
+}

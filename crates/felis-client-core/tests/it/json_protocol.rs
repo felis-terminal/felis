@@ -8,11 +8,12 @@ use std::sync::OnceLock;
 
 use boon::{Compiler, SchemaIndex, Schemas};
 use felis_client_core::json::{
-    AttachTarget, Base64, CaptureRowJson, ClientHello, ClientMessage, ErrorKind, ErrorObject,
-    FramingError, GridJson, ImageJson, InputJson, Item, KeyEventJson, Ledger, NotificationJson,
-    OpResult, Open, RegionSourceJson, Request, SearchMatchJson, SearchSourceJson, SendStepJson,
-    ServerHello, ServerMessage, SessionId, SessionObject, SessionRef, SessionRow, SpawnArgsJson,
-    TagResult, negotiate,
+    Agreed, AttachTarget, Base64, CaptureRowJson, ClientHello, ClientMessage, ErrorKind,
+    ErrorObject, FramingError, GridJson, ImageJson, InputJson, Item, KeyEventJson, Ledger,
+    ObserverKindJson, OpResult, Open, ProgramStatusObject, RegionSourceJson, Request,
+    SUPPORTED_MINOR, SearchMatchJson, SearchSourceJson, SendStepJson, ServerHello, ServerMessage,
+    SessionFieldJson, SessionId, SessionObject, SessionRef, SessionRow, SpawnArgsJson, TagResult,
+    VersionMinor, negotiate, observer_kinds,
 };
 use felis_grid::wire::{self, MAX_CELLS_PER_ROW, RowEncode};
 use felis_grid::{Cell, Grapheme, StyleTable};
@@ -21,8 +22,8 @@ use felis_protocol::kitty_graphics::{ImageId, PlacementId};
 use felis_protocol::messages::{
     ByteSpan, ClipboardSelection, ClipboardWrite, ColSpan, GridMsg, ImageFormat, ImageMsg,
     ImageTarget, InputMsg, Key, KeyEvent, KeyEventKind, KeyLocation, KeyMods, NamedKey,
-    Notification, NotifyToClientMsg, RegionToClientMsg, SearchToClientMsg, SourceRect, Urgency,
-    ViewportAnchor,
+    Notification, NotifyToClientMsg, ObserverKind, RegionToClientMsg, SearchToClientMsg,
+    SourceRect, Urgency, ViewportAnchor,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -145,9 +146,11 @@ fn cases() -> Vec<Case> {
         exit_code: None,
     };
     vec![
-        case("hello", ClientHello::Hello { versions: vec![1] }),
-        case("welcome", negotiate(&[1])),
-        case("refused", negotiate(&[7])),
+        case("hello", hello(&[1])),
+        case("hello-minors", ClientHello::offer()),
+        case("welcome", negotiate(&ClientHello::offer())),
+        case("welcome-minor-0", negotiate(&hello(&[1]))),
+        case("refused", negotiate(&hello(&[7]))),
         case("request-list", request(1, Request::List)),
         case(
             "request-info",
@@ -262,7 +265,28 @@ fn cases() -> Vec<Case> {
         ),
         case(
             "open-notifications",
-            open(12, Open::Notifications { session: None }),
+            open(
+                12,
+                Open::Notifications {
+                    session: None,
+                    kinds: None,
+                },
+            ),
+        ),
+        case(
+            "open-notifications-kinds",
+            open(
+                13,
+                Open::Notifications {
+                    session: Some(SessionId(ID)),
+                    kinds: Some(vec![
+                        ObserverKindJson::Lifecycle,
+                        ObserverKindJson::ProgramStatus,
+                        ObserverKindJson::Prompt,
+                        ObserverKindJson::Meta,
+                    ]),
+                },
+            ),
         ),
         case(
             "input-key",
@@ -456,21 +480,95 @@ fn cases() -> Vec<Case> {
             "item-notification",
             item(
                 12,
-                Item::Notification(
-                    NotificationJson::try_from(NotifyToClientMsg::Event {
-                        session_id: 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef,
-                        notification: Notification {
-                            title: Some("build".to_owned()),
-                            body: "done".to_owned(),
-                            urgency: Urgency::Normal,
-                        },
-                        notify_id: None,
-                        session_title: Some("zsh".to_owned()),
-                        cwd: None,
-                        attached: false,
-                    })
-                    .unwrap(),
-                ),
+                Item::try_from(NotifyToClientMsg::Event {
+                    session_id: ID,
+                    notification: Notification {
+                        title: Some("build".to_owned()),
+                        body: "done".to_owned(),
+                        urgency: Urgency::Normal,
+                    },
+                    notify_id: None,
+                    session_title: Some("zsh".to_owned()),
+                    cwd: None,
+                    attached: false,
+                })
+                .unwrap(),
+            ),
+        ),
+        case(
+            "item-added",
+            item(
+                13,
+                Item::Added {
+                    session_id: SessionId(ID),
+                },
+            ),
+        ),
+        case(
+            "item-exited",
+            item(
+                13,
+                Item::Exited {
+                    session_id: SessionId(ID),
+                    exit_code: Some(1),
+                    signal: None,
+                },
+            ),
+        ),
+        case(
+            "item-removed",
+            item(
+                13,
+                Item::Removed {
+                    session_id: SessionId(ID),
+                },
+            ),
+        ),
+        case(
+            "item-program-status",
+            item(
+                13,
+                Item::ProgramStatus {
+                    session_id: SessionId(ID),
+                    records: vec![ProgramStatusObject {
+                        id: String::new(),
+                        state: "working".to_owned(),
+                        kind: None,
+                        progress: Some(40),
+                        app: Some("claude".to_owned()),
+                        title: None,
+                        msg: None,
+                    }],
+                },
+            ),
+        ),
+        case(
+            "item-prompt-shown",
+            item(
+                13,
+                Item::PromptShown {
+                    session_id: SessionId(ID),
+                },
+            ),
+        ),
+        case(
+            "item-command-finished",
+            item(
+                13,
+                Item::CommandFinished {
+                    session_id: SessionId(ID),
+                    exit_code: None,
+                },
+            ),
+        ),
+        case(
+            "item-changed",
+            item(
+                13,
+                Item::Changed {
+                    session_id: SessionId(ID),
+                    fields: vec![SessionFieldJson::Title, SessionFieldJson::Cwd],
+                },
             ),
         ),
         case("item-sent", item(9, Item::Sent { id: SessionId(ID) })),
@@ -601,10 +699,39 @@ fn a_message_carrying_an_unknown_optional_field_still_reads() {
     assert!(matches!(back, ServerMessage::Item { id: 7, .. }));
 }
 
+fn hello(versions: &[u32]) -> ClientHello {
+    ClientHello::Hello {
+        versions: versions.to_vec(),
+        minors: vec![],
+    }
+}
+
+fn hello_at(versions: &[u32], minors: &[(u32, u32)]) -> ClientHello {
+    ClientHello::Hello {
+        versions: versions.to_vec(),
+        minors: minors
+            .iter()
+            .map(|&(version, minor)| VersionMinor { version, minor })
+            .collect(),
+    }
+}
+
+const fn welcome(version: u32, minor: u32) -> ServerHello {
+    ServerHello::Welcome { version, minor }
+}
+
+const fn ledger_at(minor: u32) -> Ledger {
+    Ledger::new(Agreed { version: 1, minor })
+}
+
+const fn ledger() -> Ledger {
+    ledger_at(SUPPORTED_MINOR)
+}
+
 #[test]
 fn a_writer_welcomes_the_version_it_shares_wherever_the_offer_lists_it() {
-    assert_eq!(negotiate(&[1]), ServerHello::Welcome { version: 1 });
-    assert_eq!(negotiate(&[3, 1, 2]), ServerHello::Welcome { version: 1 });
+    assert_eq!(negotiate(&hello(&[1])), welcome(1, 0));
+    assert_eq!(negotiate(&hello(&[3, 1, 2])), welcome(1, 0));
 }
 
 #[test]
@@ -612,7 +739,7 @@ fn a_writer_refuses_an_offer_it_shares_no_version_with() {
     for offered in [&[][..], &[0], &[2, 3]] {
         assert!(
             matches!(
-                negotiate(offered),
+                negotiate(&hello(offered)),
                 ServerHello::Refused { ref versions, .. } if versions == &[1]
             ),
             "{offered:?}"
@@ -620,15 +747,180 @@ fn a_writer_refuses_an_offer_it_shares_no_version_with() {
     }
 }
 
+#[test]
+fn the_agreed_minor_is_the_lower_of_the_two_under_the_agreed_version() {
+    assert_eq!(negotiate(&hello_at(&[1], &[(1, 0)])), welcome(1, 0));
+    assert_eq!(negotiate(&hello_at(&[1], &[(1, 1)])), welcome(1, 1));
+    assert_eq!(
+        negotiate(&hello_at(&[1], &[(1, SUPPORTED_MINOR + 5)])),
+        welcome(1, SUPPORTED_MINOR)
+    );
+}
+
+/// A minor names what a client reads under one version, so the one it
+/// offers under a version the writer does not pick says nothing.
+#[test]
+fn a_minor_offered_under_another_version_does_not_raise_the_agreed_one() {
+    assert_eq!(negotiate(&hello_at(&[1, 2], &[(2, 9)])), welcome(1, 0));
+    assert_eq!(negotiate(&hello_at(&[1], &[(7, 9)])), welcome(1, 0));
+    assert_eq!(negotiate(&hello_at(&[1], &[(1, 1), (1, 0)])), welcome(1, 0));
+}
+
 /// A later version may reshape every message but the handshake, so a
 /// hello a later client writes must still read here.
 #[test]
 fn a_hello_offering_later_versions_reads() {
-    let hello: ClientHello =
-        serde_json::from_value(json!({ "type": "hello", "versions": [1, 2, 9], "later": 1 }))
-            .unwrap();
-    let ClientHello::Hello { versions } = hello;
-    assert_eq!(negotiate(&versions), ServerHello::Welcome { version: 1 });
+    let hello: ClientHello = serde_json::from_value(json!({
+        "type": "hello",
+        "versions": [1, 2, 9],
+        "minors": [{ "version": 1, "minor": 1 }, { "version": 9, "minor": 3, "later": 1 }],
+        "later": 1,
+    }))
+    .unwrap();
+    assert_eq!(negotiate(&hello), welcome(1, 1));
+}
+
+/// A writer that predates minors answers without one, and speaks what
+/// minor 0 defines.
+#[test]
+fn a_welcome_without_a_minor_reads_as_minor_0() {
+    let welcome: ServerHello =
+        serde_json::from_value(json!({ "type": "welcome", "version": 1 })).unwrap();
+    assert_eq!(
+        welcome.agreed(),
+        Some(Agreed {
+            version: 1,
+            minor: 0
+        })
+    );
+}
+
+const fn open_kinds(id: u32, kinds: Vec<ObserverKindJson>) -> ClientMessage {
+    open(
+        id,
+        Open::Notifications {
+            session: None,
+            kinds: Some(kinds),
+        },
+    )
+}
+
+#[test]
+fn neither_side_admits_what_the_agreed_minor_does_not_define() {
+    let mut ledger = ledger_at(0);
+    assert_eq!(
+        ledger.client(&open_kinds(1, vec![ObserverKindJson::Lifecycle])),
+        Err(FramingError::AboveMinor {
+            id: 1,
+            needs: 1,
+            agreed: 0
+        })
+    );
+    assert!(!ledger.is_open(1));
+    ledger
+        .client(&open(
+            2,
+            Open::Notifications {
+                session: None,
+                kinds: None,
+            },
+        ))
+        .unwrap();
+    let added = item(
+        2,
+        Item::Added {
+            session_id: SessionId(ID),
+        },
+    );
+    assert_eq!(
+        ledger.server(&added),
+        Err(FramingError::AboveMinor {
+            id: 2,
+            needs: 1,
+            agreed: 0
+        })
+    );
+
+    let mut ledger = ledger_at(1);
+    ledger
+        .client(&open_kinds(2, vec![ObserverKindJson::Lifecycle]))
+        .unwrap();
+    ledger.server(&added).unwrap();
+}
+
+/// Absent is what minor 0 defines, so a `null` the gate would read as
+/// absent is refused by the reader and the schema alike.
+#[test]
+fn a_null_kinds_is_refused() {
+    let message = json!({
+        "type": "open",
+        "id": 1,
+        "stream": { "stream": "notifications", "kinds": null },
+    });
+    assert!(serde_json::from_value::<ClientMessage>(message.clone()).is_err());
+    assert!(!validates(&message));
+}
+
+#[test]
+fn a_kinds_list_maps_to_the_daemon_subscription() {
+    assert_eq!(observer_kinds(None).unwrap(), vec![]);
+    assert!(observer_kinds(Some(&[])).is_err());
+    assert_eq!(
+        observer_kinds(Some(&[ObserverKindJson::Notification])).unwrap(),
+        vec![],
+        "notification alone is what every daemon minor serves"
+    );
+    assert_eq!(
+        observer_kinds(Some(&[
+            ObserverKindJson::Meta,
+            ObserverKindJson::Lifecycle,
+            ObserverKindJson::Meta,
+        ]))
+        .unwrap(),
+        vec![ObserverKind::Lifecycle, ObserverKind::Meta]
+    );
+}
+
+#[test]
+fn every_observer_event_is_an_item_on_a_notifications_stream() {
+    let events = [
+        NotifyToClientMsg::SessionAdded { session_id: ID },
+        NotifyToClientMsg::SessionExited {
+            session_id: ID,
+            status: Some(felis_protocol::messages::ExitStatus::Signal(9)),
+        },
+        NotifyToClientMsg::SessionRemoved { session_id: ID },
+        NotifyToClientMsg::ProgramStatus {
+            session_id: ID,
+            records: vec![],
+        },
+        NotifyToClientMsg::PromptShown { session_id: ID },
+        NotifyToClientMsg::CommandFinished {
+            session_id: ID,
+            exit_code: Some(2),
+        },
+        NotifyToClientMsg::SessionChanged {
+            session_id: ID,
+            fields: vec![felis_protocol::messages::SessionField::Tags],
+        },
+    ];
+    for event in events {
+        let item = Item::try_from(event.clone()).unwrap_or_else(|err| panic!("{event:?}: {err}"));
+        assert_eq!(
+            item.stream_kind(),
+            felis_client_core::json::StreamKind::Notifications
+        );
+        assert_eq!(item.minor(), 1, "{item:?}");
+    }
+    let exited = Item::try_from(NotifyToClientMsg::SessionExited {
+        session_id: ID,
+        status: Some(felis_protocol::messages::ExitStatus::Signal(9)),
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(exited).unwrap(),
+        json!({ "item": "exited", "session_id": SESSION, "signal": 9 })
+    );
 }
 
 fn search(id: u32) -> ClientMessage {
@@ -662,7 +954,7 @@ fn a_stream_takes_items_until_exactly_one_terminal() {
             error: ErrorObject::new(ErrorKind::Internal, String::new()),
         },
     ] {
-        let mut ledger = Ledger::new();
+        let mut ledger = ledger();
         ledger
             .client(&open(
                 1,
@@ -688,7 +980,7 @@ fn a_stream_takes_items_until_exactly_one_terminal() {
 
 #[test]
 fn a_request_ends_with_one_reply_and_is_no_stream() {
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&request(1, Request::List)).unwrap();
     assert_eq!(
         ledger.server(&item(1, a_mark())),
@@ -713,7 +1005,7 @@ fn a_request_ends_with_one_reply_and_is_no_stream() {
 
 #[test]
 fn a_reply_does_not_end_a_stream() {
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&search(1)).unwrap();
     assert_eq!(
         ledger.server(&reply(1, OpResult::List { sessions: vec![] })),
@@ -724,7 +1016,7 @@ fn a_reply_does_not_end_a_stream() {
 
 #[test]
 fn an_open_id_cannot_be_taken_twice() {
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&search(1)).unwrap();
     assert_eq!(
         ledger.client(&request(1, Request::List)),
@@ -734,7 +1026,7 @@ fn an_open_id_cannot_be_taken_twice() {
 
 #[test]
 fn an_item_must_belong_to_its_stream() {
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&search(1)).unwrap();
     assert_eq!(
         ledger.server(&item(1, a_mark())),
@@ -748,7 +1040,7 @@ fn input_rides_an_open_attach_stream_only() {
         id,
         input: InputMsg::FocusChange { focused: true }.try_into().unwrap(),
     };
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&search(1)).unwrap();
     assert_eq!(ledger.client(&input(1)), Err(FramingError::WrongStream(1)));
     assert_eq!(ledger.client(&input(2)), Err(FramingError::Unknown(2)));
@@ -765,7 +1057,7 @@ fn input_rides_an_open_attach_stream_only() {
 
 #[test]
 fn a_request_is_not_closed_by_another_operations_result() {
-    let mut ledger = Ledger::new();
+    let mut ledger = ledger();
     ledger.client(&request(1, Request::List)).unwrap();
     let kill = reply(
         1,
@@ -825,6 +1117,73 @@ fn reads(message: &Value) -> bool {
             ..
         } => GridMsg::try_from(msg).is_ok(),
         _ => true,
+    }
+}
+
+/// The published schema as a reader at `minor` holds it: every
+/// subschema a later minor added is `false`.
+fn schema_at(minor: u32) -> (Schemas, SchemaIndex) {
+    fn prune(value: &mut Value, minor: u32) {
+        match value {
+            Value::Object(map) => {
+                if map
+                    .get("x-felis-minor")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|added| added > u64::from(minor))
+                {
+                    *value = Value::Bool(false);
+                    return;
+                }
+                map.values_mut().for_each(|v| prune(v, minor));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| prune(v, minor)),
+            _ => {}
+        }
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("schemas/json-protocol-v1.schema.json");
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    prune(&mut document, minor);
+    let mut compiler = Compiler::new();
+    compiler.add_resource(SCHEMA_URL, document).unwrap();
+    let mut schemas = Schemas::new();
+    let index = compiler.compile(SCHEMA_URL, &mut schemas).unwrap();
+    (schemas, index)
+}
+
+/// The minor the gate holds a golden message to; the handshake is
+/// minor 0 by definition.
+fn gated_minor(value: &Value) -> u32 {
+    serde_json::from_value::<ClientMessage>(value.clone())
+        .map(|m| m.minor())
+        .or_else(|_| serde_json::from_value::<ServerMessage>(value.clone()).map(|m| m.minor()))
+        .unwrap_or(0)
+}
+
+/// The `x-felis-minor` annotations tell a reader what the gate tells a
+/// writer: a message validates under a minor exactly when the gate
+/// admits it there.
+#[test]
+fn the_schema_marks_what_the_gate_holds_to_a_later_minor() {
+    let cases = cases();
+    assert!(
+        cases
+            .iter()
+            .any(|case| gated_minor(&case.value) == SUPPORTED_MINOR),
+        "a golden message exercises the newest minor"
+    );
+    for minor in 0..=SUPPORTED_MINOR {
+        let (schemas, index) = schema_at(minor);
+        for case in &cases {
+            let admitted = gated_minor(&case.value) <= minor;
+            assert_eq!(
+                schemas.validate(&case.value, index).is_ok(),
+                admitted,
+                "{} at minor {minor}",
+                case.name
+            );
+        }
     }
 }
 

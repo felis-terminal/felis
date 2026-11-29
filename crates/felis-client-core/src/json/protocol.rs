@@ -7,21 +7,25 @@
 use std::collections::BTreeMap;
 
 use felis_protocol::messages::{
-    AttachFailure, AttachRefusal, AttachTarget as DomainAttachTarget, CreateFailure,
-    NotifyToClientMsg, NotifyToDaemonMsg, OpsToDaemonMsg, RegionSource, RegionToClientMsg,
-    RegionToDaemonMsg, SearchOptions, SearchSource, SearchToClientMsg, SearchToDaemonMsg,
-    SendRefusal, SendStep, SessionToDaemonMsg, StreamErrorReason, Urgency,
+    AttachFailure, AttachRefusal, AttachTarget as DomainAttachTarget, CreateFailure, ExitStatus,
+    NotifyToClientMsg, NotifyToDaemonMsg, ObserverKind, OpsToDaemonMsg, RegionSource,
+    RegionToClientMsg, RegionToDaemonMsg, SearchOptions, SearchSource, SearchToClientMsg,
+    SearchToDaemonMsg, SendRefusal, SendStep, SessionField, SessionToDaemonMsg, StreamErrorReason,
+    Urgency,
 };
 
 use super::common::{Base64, DtoError, SessionId, ViewportAnchorJson, session_id_hex};
 use super::grid::GridJson;
 use super::image::ImageJson;
 use super::input::{InputJson, KeyEventJson, MouseEventJson};
-use super::session::{SessionObject, SessionRef, TagResult};
+use super::session::{ProgramStatusObject, SessionObject, SessionRef, TagResult};
 use super::spawn::SpawnArgsJson;
 
 /// Every protocol version this build reads and writes, ascending.
 pub const SUPPORTED_VERSIONS: [u32; 1] = [1];
+
+/// The highest minor this build reads and writes under version 1.
+pub const SUPPORTED_MINOR: u32 = 1;
 
 /// The key a client correlates a request or a stream by. Client-chosen
 /// and unique among the requests and streams it has open; a `u32`
@@ -36,15 +40,31 @@ json_dto! {
         Hello {
             /// The versions the client reads, in any order.
             versions: Vec<u32>,
+            /// The highest minor the client reads under an offered
+            /// version; an offered version it does not name is read at
+            /// minor 0, and one named twice at the lower.
+            #[serde(default, skip_serializing_if = "Vec::is_empty")]
+            minors: Vec<VersionMinor>,
         },
+    }
+
+    pub struct VersionMinor {
+        pub version: u32,
+        pub minor: u32,
     }
 
     /// The writer's answer to [`ClientHello`], shaped alike in every
     /// version.
     #[serde(tag = "type", rename_all = "snake_case")]
     pub enum ServerHello {
-        /// Every later message is spelled as `version` names.
-        Welcome { version: u32 },
+        /// Every later message is spelled as `version` and `minor` name.
+        Welcome {
+            version: u32,
+            /// `min(client, writer)` under `version`; absent from a
+            /// writer that predates minors, which speaks minor 0.
+            #[serde(default)]
+            minor: u32,
+        },
         /// No offered version is one this writer speaks; nothing follows.
         Refused {
             /// The versions this writer speaks.
@@ -150,10 +170,53 @@ json_dto! {
         /// Items: [`Item::Notification`], with [`ServerMessage::Lag`]
         /// where events were skipped.
         Notifications {
-            /// Only this session's notifications.
+            /// Only this session's items.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             session: Option<SessionId>,
+            /// What the stream carries; absent is `notification` alone.
+            /// `null` is refused: the gate could not tell it from
+            /// absent, which minor 0 defines.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "present"
+            )]
+            #[cfg_attr(
+                feature = "schema",
+                schemars(
+                    with = "Vec<ObserverKindJson>",
+                    extend("x-felis-minor" = 1),
+                    length(min = 1)
+                )
+            )]
+            kinds: Option<Vec<ObserverKindJson>>,
         },
+    }
+
+    /// What a notifications stream carries, as `felis sessions events
+    /// --kind` names it.
+    #[derive(Copy, PartialOrd, Ord)]
+    #[serde(rename_all = "snake_case")]
+    pub enum ObserverKindJson {
+        /// [`Item::Notification`].
+        Notification,
+        /// [`Item::Added`], [`Item::Exited`] and [`Item::Removed`].
+        Lifecycle,
+        /// [`Item::ProgramStatus`].
+        ProgramStatus,
+        /// [`Item::PromptShown`] and [`Item::CommandFinished`].
+        Prompt,
+        /// [`Item::Changed`].
+        Meta,
+    }
+
+    /// A session row field a [`Item::Changed`] says to re-read.
+    #[serde(rename_all = "snake_case")]
+    pub enum SessionFieldJson {
+        Tags,
+        Title,
+        Cwd,
+        Attachments,
     }
 
     /// One input step of a send, as a window's paste, raw bytes,
@@ -289,6 +352,46 @@ json_dto! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             exit_code: Option<u32>,
         },
+        /// The session entered the roster.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        Added { session_id: SessionId },
+        /// The session's program ended; neither key when no status was
+        /// reaped.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        Exited {
+            session_id: SessionId,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            exit_code: Option<u32>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            signal: Option<u32>,
+        },
+        /// The session left the pool.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        Removed { session_id: SessionId },
+        /// The whole record set after a change, as a row's
+        /// `program_status`; empty once cleared.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        ProgramStatus {
+            session_id: SessionId,
+            records: Vec<ProgramStatusObject>,
+        },
+        /// A primary `OSC 133 ; A`.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        PromptShown { session_id: SessionId },
+        /// An `OSC 133 ; D`.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        CommandFinished {
+            session_id: SessionId,
+            /// Absent for a bare `D`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            exit_code: Option<u32>,
+        },
+        /// Row fields to re-read, never their values.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 1)))]
+        Changed {
+            session_id: SessionId,
+            fields: Vec<SessionFieldJson>,
+        },
     }
 
     /// Why a request or a stream failed. A new token is a new version.
@@ -412,6 +515,23 @@ impl TryFrom<AttachKeys> for AttachTarget {
 }
 
 plain_enum!(UrgencyJson, Urgency, Low, Normal, Critical);
+plain_enum!(
+    ObserverKindJson,
+    ObserverKind,
+    Notification,
+    Lifecycle,
+    ProgramStatus,
+    Prompt,
+    Meta
+);
+plain_enum!(
+    SessionFieldJson,
+    SessionField,
+    Tags,
+    Title,
+    Cwd,
+    Attachments
+);
 plain_enum!(SearchSourceJson, SearchSource, Scrollback, Visible);
 plain_enum!(
     RegionSourceJson,
@@ -422,21 +542,99 @@ plain_enum!(
     LastCommand
 );
 
-/// The version a writer answers `offered` with: the highest it shares.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl ClientHello {
+    /// What this build reads: every supported version, each at the
+    /// highest minor it reads there.
+    #[must_use]
+    pub fn offer() -> Self {
+        Self::Hello {
+            versions: SUPPORTED_VERSIONS.to_vec(),
+            minors: SUPPORTED_VERSIONS
+                .iter()
+                .map(|version| VersionMinor {
+                    version: *version,
+                    minor: SUPPORTED_MINOR,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The version and minor every message after the handshake is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Agreed {
+    pub version: u32,
+    pub minor: u32,
+}
+
+impl ServerHello {
+    /// `None` when the writer refused.
+    #[must_use]
+    pub const fn agreed(&self) -> Option<Agreed> {
+        match self {
+            Self::Welcome { version, minor } => Some(Agreed {
+                version: *version,
+                minor: *minor,
+            }),
+            Self::Refused { .. } => None,
+        }
+    }
+}
+
+/// A writer's answer to `hello`: the highest version both share, at the
+/// lower of the two minors under it.
 #[must_use]
-pub fn negotiate(offered: &[u32]) -> ServerHello {
-    match offered
+pub fn negotiate(hello: &ClientHello) -> ServerHello {
+    let ClientHello::Hello { versions, minors } = hello;
+    match versions
         .iter()
         .copied()
         .filter(|version| SUPPORTED_VERSIONS.contains(version))
         .max()
     {
-        Some(version) => ServerHello::Welcome { version },
+        Some(version) => ServerHello::Welcome {
+            version,
+            minor: minors
+                .iter()
+                .filter(|offer| offer.version == version)
+                .map(|offer| offer.minor)
+                .min()
+                .unwrap_or(0)
+                .min(SUPPORTED_MINOR),
+        },
         None => ServerHello::Refused {
             versions: SUPPORTED_VERSIONS.to_vec(),
-            message: format!("no offered version in {offered:?} is one this writer speaks"),
+            message: format!("no offered version in {versions:?} is one this writer speaks"),
         },
     }
+}
+
+/// The daemon's subscription for `kinds`: `notification` alone is the
+/// empty set, which every daemon minor serves.
+///
+/// # Errors
+/// An empty `kinds`.
+pub fn observer_kinds(kinds: Option<&[ObserverKindJson]>) -> Result<Vec<ObserverKind>, DtoError> {
+    let Some(kinds) = kinds else {
+        return Ok(Vec::new());
+    };
+    if kinds.is_empty() {
+        return Err(DtoError::field("kinds", "names no kind"));
+    }
+    let kinds: std::collections::BTreeSet<ObserverKind> =
+        kinds.iter().copied().map(ObserverKind::from).collect();
+    if kinds.len() == 1 && kinds.contains(&ObserverKind::Notification) {
+        return Ok(Vec::new());
+    }
+    Ok(kinds.into_iter().collect())
 }
 
 /// A daemon request a JSON request or stream opener maps to.
@@ -537,9 +735,9 @@ impl TryFrom<Open> for DaemonRequest {
                 max_rows,
                 session: Some(session.0),
             }),
-            Open::Notifications { session } => Self::Notify(NotifyToDaemonMsg::Subscribe {
+            Open::Notifications { session, kinds } => Self::Notify(NotifyToDaemonMsg::Subscribe {
                 session_prefix: session.map(prefix),
-                kinds: Vec::new(),
+                kinds: observer_kinds(kinds.as_deref())?,
             }),
         })
     }
@@ -633,11 +831,11 @@ impl TryFrom<RegionToClientMsg> for CaptureRowJson {
     }
 }
 
-impl TryFrom<NotifyToClientMsg> for NotificationJson {
+impl TryFrom<NotifyToClientMsg> for Item {
     type Error = DtoError;
 
     fn try_from(msg: NotifyToClientMsg) -> Result<Self, DtoError> {
-        match msg {
+        Ok(match msg {
             NotifyToClientMsg::Event {
                 session_id,
                 notification,
@@ -645,7 +843,7 @@ impl TryFrom<NotifyToClientMsg> for NotificationJson {
                 session_title,
                 cwd,
                 attached,
-            } => Ok(Self {
+            } => Self::Notification(NotificationJson {
                 session_id: SessionId(session_id),
                 title: notification.title,
                 body: notification.body,
@@ -655,22 +853,49 @@ impl TryFrom<NotifyToClientMsg> for NotificationJson {
                 cwd,
                 attached,
             }),
+            NotifyToClientMsg::SessionAdded { session_id } => Self::Added {
+                session_id: SessionId(session_id),
+            },
+            NotifyToClientMsg::SessionExited { session_id, status } => Self::Exited {
+                session_id: SessionId(session_id),
+                exit_code: match status {
+                    Some(ExitStatus::Code(code)) => Some(code),
+                    _ => None,
+                },
+                signal: match status {
+                    Some(ExitStatus::Signal(signal)) => Some(signal),
+                    _ => None,
+                },
+            },
+            NotifyToClientMsg::SessionRemoved { session_id } => Self::Removed {
+                session_id: SessionId(session_id),
+            },
+            NotifyToClientMsg::ProgramStatus {
+                session_id,
+                records,
+            } => Self::ProgramStatus {
+                session_id: SessionId(session_id),
+                records: records.iter().map(Into::into).collect(),
+            },
+            NotifyToClientMsg::PromptShown { session_id } => Self::PromptShown {
+                session_id: SessionId(session_id),
+            },
+            NotifyToClientMsg::CommandFinished {
+                session_id,
+                exit_code,
+            } => Self::CommandFinished {
+                session_id: SessionId(session_id),
+                exit_code,
+            },
+            NotifyToClientMsg::SessionChanged { session_id, fields } => Self::Changed {
+                session_id: SessionId(session_id),
+                fields: fields.into_iter().map(Into::into).collect(),
+            },
             // The acknowledgement opens the stream and the daemon's lag
             // report is a `lag` message, so neither is an item.
-            NotifyToClientMsg::Subscribed { .. } => Err(DtoError::Outside("Subscribed")),
-            NotifyToClientMsg::Lagged { .. } => Err(DtoError::Outside("Lagged")),
-            // The JSON protocol subscribes to notifications alone, so
-            // the daemon sends it no other kind.
-            NotifyToClientMsg::SessionAdded { .. }
-            | NotifyToClientMsg::SessionExited { .. }
-            | NotifyToClientMsg::SessionRemoved { .. }
-            | NotifyToClientMsg::ProgramStatus { .. }
-            | NotifyToClientMsg::PromptShown { .. }
-            | NotifyToClientMsg::CommandFinished { .. }
-            | NotifyToClientMsg::SessionChanged { .. } => {
-                Err(DtoError::Outside("an observer kind"))
-            }
-        }
+            NotifyToClientMsg::Subscribed { .. } => return Err(DtoError::Outside("Subscribed")),
+            NotifyToClientMsg::Lagged { .. } => return Err(DtoError::Outside("Lagged")),
+        })
     }
 }
 
@@ -785,15 +1010,105 @@ impl Item {
             Self::Attached { .. } | Self::Grid { .. } | Self::Image { .. } => StreamKind::Attach,
             Self::Match(_) => StreamKind::Search,
             Self::Row(_) => StreamKind::Capture,
-            Self::Notification(_) => StreamKind::Notifications,
+            Self::Notification(_)
+            | Self::Added { .. }
+            | Self::Exited { .. }
+            | Self::Removed { .. }
+            | Self::ProgramStatus { .. }
+            | Self::PromptShown { .. }
+            | Self::CommandFinished { .. }
+            | Self::Changed { .. } => StreamKind::Notifications,
             Self::Sent { .. } | Self::Mark { .. } => StreamKind::Wait,
+        }
+    }
+
+    /// The minor that defines this item.
+    #[must_use]
+    pub const fn minor(&self) -> u32 {
+        match self {
+            Self::Added { .. }
+            | Self::Exited { .. }
+            | Self::Removed { .. }
+            | Self::ProgramStatus { .. }
+            | Self::PromptShown { .. }
+            | Self::CommandFinished { .. }
+            | Self::Changed { .. } => 1,
+            Self::Attached { .. }
+            | Self::Grid { .. }
+            | Self::Image { .. }
+            | Self::Match(_)
+            | Self::Row(_)
+            | Self::Notification(_)
+            | Self::Sent { .. }
+            | Self::Mark { .. } => 0,
         }
     }
 }
 
-/// A message that breaks the correlation rules.
+impl ClientMessage {
+    #[must_use]
+    pub const fn id(&self) -> CorrelationId {
+        match self {
+            Self::Request { id, .. }
+            | Self::Open { id, .. }
+            | Self::Input { id, .. }
+            | Self::Cancel { id } => *id,
+        }
+    }
+
+    /// The minor that defines this message, fields included: a field
+    /// an older writer would ignore and answer differently is gated
+    /// like a new variant.
+    #[must_use]
+    pub const fn minor(&self) -> u32 {
+        match self {
+            Self::Open {
+                stream: Open::Notifications { kinds: Some(_), .. },
+                ..
+            } => 1,
+            Self::Request { .. } | Self::Open { .. } | Self::Input { .. } | Self::Cancel { .. } => {
+                0
+            }
+        }
+    }
+}
+
+impl ServerMessage {
+    #[must_use]
+    pub const fn id(&self) -> CorrelationId {
+        match self {
+            Self::Reply { id, .. }
+            | Self::Item { id, .. }
+            | Self::Lag { id, .. }
+            | Self::End { id, .. }
+            | Self::Error { id, .. }
+            | Self::Lagged { id } => *id,
+        }
+    }
+
+    /// The minor that defines this message.
+    #[must_use]
+    pub const fn minor(&self) -> u32 {
+        match self {
+            Self::Item { item, .. } => item.minor(),
+            Self::Reply { .. }
+            | Self::Lag { .. }
+            | Self::End { .. }
+            | Self::Error { .. }
+            | Self::Lagged { .. } => 0,
+        }
+    }
+}
+
+/// A message that breaks the correlation rules or the agreed minor.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FramingError {
+    #[error("id {id} carries what minor {needs} defines, above the agreed {agreed}")]
+    AboveMinor {
+        id: CorrelationId,
+        needs: u32,
+        agreed: u32,
+    },
     #[error("id {0} is already open")]
     InUse(CorrelationId),
     #[error("id {0} names nothing open")]
@@ -815,18 +1130,35 @@ enum Pending {
     Stream(StreamKind),
 }
 
-/// The open requests and streams of one connection. Either side runs
-/// every message through it: anything it refuses breaks the rule that a
-/// request or a stream ends exactly once and nothing names it after.
-#[derive(Debug, Default)]
+/// The open requests and streams of one connection and the minor it
+/// agreed. Either side runs every message through it before sending as
+/// well as on receipt: anything it refuses breaks the rule that a
+/// request or a stream ends exactly once and nothing names it after, or
+/// carries what the agreed minor does not define.
+#[derive(Debug)]
 pub struct Ledger {
+    minor: u32,
     open: BTreeMap<CorrelationId, Pending>,
 }
 
 impl Ledger {
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new(agreed: Agreed) -> Self {
+        Self {
+            minor: agreed.minor,
+            open: BTreeMap::new(),
+        }
+    }
+
+    const fn within(&self, id: CorrelationId, needs: u32) -> Result<(), FramingError> {
+        if needs > self.minor {
+            return Err(FramingError::AboveMinor {
+                id,
+                needs,
+                agreed: self.minor,
+            });
+        }
+        Ok(())
     }
 
     /// Whether `id` names an open request or stream.
@@ -839,8 +1171,9 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// When the message breaks the correlation rules; nothing changes.
+    /// When the message breaks the rules or the minor; nothing changes.
     pub fn client(&mut self, message: &ClientMessage) -> Result<(), FramingError> {
+        self.within(message.id(), message.minor())?;
         match message {
             ClientMessage::Request { id, request } => {
                 self.take(*id, Pending::Request(request.op()))
@@ -855,8 +1188,9 @@ impl Ledger {
     ///
     /// # Errors
     ///
-    /// When the message breaks the correlation rules; nothing changes.
+    /// When the message breaks the rules or the minor; nothing changes.
     pub fn server(&mut self, message: &ServerMessage) -> Result<(), FramingError> {
+        self.within(message.id(), message.minor())?;
         match message {
             ServerMessage::Item { id, item } => self.stream(*id, Some(item.stream_kind())),
             ServerMessage::Lag { id, .. } => self.stream(*id, None),

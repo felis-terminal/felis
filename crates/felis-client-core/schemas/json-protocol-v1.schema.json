@@ -195,6 +195,13 @@
       "oneOf": [
         {
           "properties": {
+            "minors": {
+              "description": "The highest minor the client reads under an offered\nversion; an offered version it does not name is read at\nminor 0, and one named twice at the lower.",
+              "items": {
+                "$ref": "#/$defs/VersionMinor"
+              },
+              "type": "array"
+            },
             "type": {
               "const": "hello",
               "type": "string"
@@ -1879,6 +1886,174 @@
             "item"
           ],
           "type": "object"
+        },
+        {
+          "description": "The session entered the roster.",
+          "properties": {
+            "item": {
+              "const": "added",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "The session's program ended; neither key when no status was\nreaped.",
+          "properties": {
+            "exit_code": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "item": {
+              "const": "exited",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            },
+            "signal": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "item",
+            "session_id"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "The session left the pool.",
+          "properties": {
+            "item": {
+              "const": "removed",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "The whole record set after a change, as a row's\n`program_status`; empty once cleared.",
+          "properties": {
+            "item": {
+              "const": "program_status",
+              "type": "string"
+            },
+            "records": {
+              "items": {
+                "$ref": "#/$defs/ProgramStatusObject"
+              },
+              "type": "array"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id",
+            "records"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "A primary `OSC 133 ; A`.",
+          "properties": {
+            "item": {
+              "const": "prompt_shown",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "An `OSC 133 ; D`.",
+          "properties": {
+            "exit_code": {
+              "description": "Absent for a bare `D`.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "item": {
+              "const": "command_finished",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
+        },
+        {
+          "description": "Row fields to re-read, never their values.",
+          "properties": {
+            "fields": {
+              "items": {
+                "$ref": "#/$defs/SessionFieldJson"
+              },
+              "type": "array"
+            },
+            "item": {
+              "const": "changed",
+              "type": "string"
+            },
+            "session_id": {
+              "$ref": "#/$defs/SessionId"
+            }
+          },
+          "required": [
+            "item",
+            "session_id",
+            "fields"
+          ],
+          "type": "object",
+          "x-felis-minor": 1
         }
       ]
     },
@@ -2389,6 +2564,36 @@
       ],
       "type": "object"
     },
+    "ObserverKindJson": {
+      "description": "What a notifications stream carries, as `felis sessions events\n--kind` names it.",
+      "oneOf": [
+        {
+          "const": "notification",
+          "description": "[`Item::Notification`].",
+          "type": "string"
+        },
+        {
+          "const": "lifecycle",
+          "description": "[`Item::Added`], [`Item::Exited`] and [`Item::Removed`].",
+          "type": "string"
+        },
+        {
+          "const": "program_status",
+          "description": "[`Item::ProgramStatus`].",
+          "type": "string"
+        },
+        {
+          "const": "prompt",
+          "description": "[`Item::PromptShown`] and [`Item::CommandFinished`].",
+          "type": "string"
+        },
+        {
+          "const": "meta",
+          "description": "[`Item::Changed`].",
+          "type": "string"
+        }
+      ]
+    },
     "OpResult": {
       "description": "A successful point reply, tagged with the operation it answers.",
       "oneOf": [
@@ -2623,6 +2828,15 @@
         {
           "description": "Items: [`Item::Notification`], with [`ServerMessage::Lag`]\nwhere events were skipped.",
           "properties": {
+            "kinds": {
+              "description": "What the stream carries; absent is `notification` alone.\n`null` is refused: the gate could not tell it from\nabsent, which minor 0 defines.",
+              "items": {
+                "$ref": "#/$defs/ObserverKindJson"
+              },
+              "minItems": 1,
+              "type": "array",
+              "x-felis-minor": 1
+            },
             "session": {
               "anyOf": [
                 {
@@ -2632,7 +2846,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Only this session's notifications."
+              "description": "Only this session's items."
             },
             "stream": {
               "const": "notifications",
@@ -3190,8 +3404,16 @@
       "description": "The writer's answer to [`ClientHello`], shaped alike in every\nversion.",
       "oneOf": [
         {
-          "description": "Every later message is spelled as `version` names.",
+          "description": "Every later message is spelled as `version` and `minor` name.",
           "properties": {
+            "minor": {
+              "default": 0,
+              "description": "`min(client, writer)` under `version`; absent from a\nwriter that predates minors, which speaks minor 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
             "type": {
               "const": "welcome",
               "type": "string"
@@ -3401,6 +3623,16 @@
           "type": "object"
         }
       ]
+    },
+    "SessionFieldJson": {
+      "description": "A session row field a [`Item::Changed`] says to re-read.",
+      "enum": [
+        "tags",
+        "title",
+        "cwd",
+        "attachments"
+      ],
+      "type": "string"
     },
     "SessionId": {
       "pattern": "^[0-9a-f]{32}$",
@@ -4148,6 +4380,27 @@
         "center"
       ],
       "type": "string"
+    },
+    "VersionMinor": {
+      "properties": {
+        "minor": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "minor"
+      ],
+      "type": "object"
     },
     "ViewportAnchorJson": {
       "description": "Opaque history point of a browsing viewport offset; a client\nechoes it back unchanged.",

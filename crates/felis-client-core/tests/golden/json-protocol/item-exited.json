@@ -1,0 +1,9 @@
+{
+  "id": 13,
+  "item": {
+    "exit_code": 1,
+    "item": "exited",
+    "session_id": "0123456789abcdef0123456789abcdef"
+  },
+  "type": "item"
+}

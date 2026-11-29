@@ -36,6 +36,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   subcommand of its own to the daemon and name it in its `DaemonCommand`.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
+- **Wire**: the JSON protocol negotiates a minor under its version: `hello` offers `minors`, `welcome` answers the
+  agreed `minor`, and neither side sends what that minor does not define. A peer that sends or reads no minor speaks
+  minor 0, which is the protocol as it was. Minor 1 adds `kinds` to the `notifications` stream, which then carries the
+  `lifecycle`, `program_status`, `prompt` and `meta` items `felis sessions events` streams.
 
 ### Changed
 
@@ -46,6 +50,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   `reconfigure_surface` and the target-less `render`; its `RenderOutcome::repaint` replaces
   `take_glyph_repaint_request`. The crate re-exports `wgpu`, and a `wgpu` major release is a breaking release of the
   crate.
+- **Library**: `felis-client-core::json::negotiate` takes the whole `ClientHello`, and `Ledger::new` the `Agreed`
+  version and minor a `ServerHello::agreed` returns; `ClientHello::offer` is this build's own `hello`. The relay's
+  observer items convert with `Item::try_from` in place of `NotificationJson::try_from`.
 - **Terminal identity**: the daemon carries the compiled `xterm-felis` entry and writes it under the local data
   directory (`~/.local/share/felis/terminfo/` on Linux, `~/Library/Application Support/felis/terminfo/` on macOS), which
   it lists in every session's `TERMINFO_DIRS`, so sessions resolve `TERM=xterm-felis` whichever executable started the
