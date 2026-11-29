@@ -1,9 +1,11 @@
-//! The compiled `xterm-felis` entry shipped beside this daemon, handed
-//! to PTY children through `TERMINFO_DIRS` (docs/reference/terminal-identity.md).
+//! The compiled `xterm-felis` entry this daemon carries, written to a
+//! per-user directory and handed to PTY children through `TERMINFO_DIRS`
+//! (docs/reference/terminal-identity.md).
 
 use std::ffi::{OsStr, OsString};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use felis_pty::Command;
 
@@ -11,42 +13,99 @@ use crate::DEFAULT_TERM;
 
 const TERMINFO_DIRS: &str = "TERMINFO_DIRS";
 
-pub(crate) fn shipped_dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    if !cfg!(unix) {
-        return None;
+/// `tic -x` output of `felis.terminfo`; `just terminfo` regenerates it.
+const ENTRY: &[u8] = include_bytes!("../terminfo/xterm-felis");
+
+/// ncurses files an entry under its first letter, or under that
+/// letter's hex code where it was built for a case-insensitive
+/// filesystem (macOS); a reader looks for one of the two.
+const LEAVES: [&str; 2] = ["x", "78"];
+
+/// The directory to list in a session's `TERMINFO_DIRS`, the entry
+/// verified in it on this call; `None` when it cannot be written.
+pub(crate) fn materialized_dir() -> Option<PathBuf> {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let result = root().and_then(|root| ensure_in(&root, ENTRY));
+    match result {
+        Ok(dir) => Some(dir),
+        Err(err) => {
+            if WARNED.swap(true, Ordering::Relaxed) {
+                tracing::debug!(%err, "terminfo entry still not written");
+            } else {
+                tracing::warn!(%err, "cannot write the terminfo entry; sessions get no TERMINFO_DIRS entry");
+            }
+            None
+        }
     }
-    DIR.get_or_init(|| {
-        // Canonical, because macOS reports the path the daemon was
-        // launched by: through a Nix profile link, its prefix would be
-        // the profile, whose share/terminfo is every package's.
-        let exe = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
-        find_for_exe(&exe)
+}
+
+/// Unit tests that spawn sessions keep the entry out of the user's data
+/// directory.
+fn root() -> std::io::Result<PathBuf> {
+    if cfg!(test) {
+        return Ok(std::env::temp_dir().join("felis-terminfo-test"));
+    }
+    let dirs = directories::ProjectDirs::from("", "", "felis").ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no local application data directory",
+        )
+    })?;
+    Ok(dirs.data_local_dir().join("terminfo"))
+}
+
+/// `<root>/<digest>/<leaf>/xterm-felis` for each leaf, holding `entry`.
+/// A digest per entry keeps every build's directory valid for the
+/// sessions that listed it.
+fn ensure_in(root: &Path, entry: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = root.join(format!("{:016x}", fnv1a(entry)));
+    for leaf in LEAVES {
+        let leaf_dir = dir.join(leaf);
+        let path = leaf_dir.join(DEFAULT_TERM);
+        if holds(&path, entry) {
+            continue;
+        }
+        if let Err(err) = replace(&leaf_dir, &path, entry)
+            && !holds(&path, entry)
+        {
+            return Err(err);
+        }
+    }
+    Ok(dir)
+}
+
+fn holds(path: &Path, entry: &[u8]) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| bytes == entry)
+}
+
+/// Written under a name no other writer can pick, then renamed into place,
+/// so a concurrent daemon or a reader never sees a partial entry.
+fn replace(leaf_dir: &Path, path: &Path, entry: &[u8]) -> std::io::Result<()> {
+    static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(leaf_dir)?;
+    let tmp = leaf_dir.join(format!(
+        ".{DEFAULT_TERM}.{}.{}.tmp",
+        std::process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(entry))
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        drop(std::fs::remove_file(&tmp));
+    }
+    written
+}
+
+/// Stable across builds and Rust releases, unlike `DefaultHasher`, so
+/// two daemons carrying one entry agree on its directory.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
-    .as_deref()
-}
-
-fn find_for_exe(exe: &Path) -> Option<PathBuf> {
-    let prefix = exe.parent()?.parent()?;
-    candidates(prefix).into_iter().find(|dir| has_entry(dir))
-}
-
-fn candidates(prefix: &Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::with_capacity(2);
-    if cfg!(target_os = "macos") {
-        dirs.push(prefix.join("Resources").join("terminfo"));
-    }
-    dirs.push(prefix.join("share").join("terminfo"));
-    dirs
-}
-
-fn has_entry(dir: &Path) -> bool {
-    let Some(first) = DEFAULT_TERM.chars().next() else {
-        return false;
-    };
-    [first.to_string(), format!("{:x}", u32::from(first))]
-        .iter()
-        .any(|leaf| dir.join(leaf).join(DEFAULT_TERM).is_file())
 }
 
 pub(crate) fn list_in(cmd: &mut Command, dir: &Path) {
@@ -86,55 +145,59 @@ fn prepend(dir: &Path, current: Option<&OsStr>) -> Option<OsString> {
 mod tests {
     use super::*;
 
-    fn install_entry(dir: &Path, leaf: &str) -> std::io::Result<()> {
-        let leaf_dir = dir.join(leaf);
-        std::fs::create_dir_all(&leaf_dir)?;
-        std::fs::write(leaf_dir.join(DEFAULT_TERM), b"")
+    #[test]
+    fn the_embedded_entry_is_one_the_macos_reader_parses() {
+        assert_eq!(&ENTRY[..2], [0x1a, 0x01], "the legacy 16-bit format");
+        assert!(ENTRY.len() < 4096, "{} bytes", ENTRY.len());
     }
 
     #[test]
-    fn a_prefix_install_resolves_its_share_terminfo() {
+    fn the_entry_lands_under_both_leaf_spellings() {
         let root = tempfile::tempdir().unwrap();
-        install_entry(&root.path().join("share/terminfo"), "x").unwrap();
-        assert_eq!(
-            find_for_exe(&root.path().join("bin/felis-daemon")),
-            Some(root.path().join("share/terminfo")),
-        );
+        let dir = ensure_in(root.path(), ENTRY).unwrap();
+        for leaf in ["x", "78"] {
+            assert_eq!(
+                std::fs::read(dir.join(leaf).join(DEFAULT_TERM)).unwrap(),
+                ENTRY
+            );
+        }
     }
 
     #[test]
-    fn the_hex_leaf_layout_counts_as_an_entry() {
+    fn an_altered_entry_is_rewritten() {
         let root = tempfile::tempdir().unwrap();
-        install_entry(&root.path().join("share/terminfo"), "78").unwrap();
-        assert_eq!(
-            find_for_exe(&root.path().join("bin/felis-daemon")),
-            Some(root.path().join("share/terminfo")),
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_app_bundle_resolves_its_resources_terminfo() {
-        let root = tempfile::tempdir().unwrap();
-        let contents = root.path().join("felis.app/Contents");
-        install_entry(&contents.join("Resources/terminfo"), "78").unwrap();
-        assert_eq!(
-            find_for_exe(&contents.join("MacOS/felis-daemon")),
-            Some(contents.join("Resources/terminfo")),
-        );
+        let dir = ensure_in(root.path(), ENTRY).unwrap();
+        let path = dir.join("x").join(DEFAULT_TERM);
+        std::fs::write(&path, b"stale").unwrap();
+        assert_eq!(ensure_in(root.path(), ENTRY).unwrap(), dir);
+        assert_eq!(std::fs::read(&path).unwrap(), ENTRY);
     }
 
     #[test]
-    fn a_directory_without_the_entry_is_not_offered() {
+    fn a_removed_directory_is_written_again() {
         let root = tempfile::tempdir().unwrap();
-        install_entry(&root.path().join("share/terminfo"), "v").unwrap();
-        assert_eq!(find_for_exe(&root.path().join("bin/felis-daemon")), None);
+        let dir = ensure_in(root.path(), ENTRY).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        ensure_in(root.path(), ENTRY).unwrap();
+        assert!(holds(&dir.join("78").join(DEFAULT_TERM), ENTRY));
     }
 
     #[test]
-    fn a_tree_without_terminfo_resolves_nothing() {
+    fn different_entries_get_different_directories() {
         let root = tempfile::tempdir().unwrap();
-        assert_eq!(find_for_exe(&root.path().join("debug/felis-daemon")), None);
+        let ours = ensure_in(root.path(), ENTRY).unwrap();
+        let other = ensure_in(root.path(), b"another build's entry").unwrap();
+        assert_ne!(ours, other);
+        assert!(holds(&ours.join("x").join(DEFAULT_TERM), ENTRY));
+    }
+
+    #[test]
+    fn an_unwritable_root_is_an_error_and_leaves_no_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let blocker = root.path().join("terminfo");
+        std::fs::write(&blocker, b"").unwrap();
+        assert!(ensure_in(&blocker, ENTRY).is_err());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 
     #[test]

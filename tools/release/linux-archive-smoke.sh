@@ -74,8 +74,8 @@ assert_child_env() {
   done
   grep -qx "XLOCALEDIR=/opt/felis/share/X11/locale" "$1" ||
     { echo "smoke: a PTY child did not inherit the bundled XLOCALEDIR" >&2; exit 1; }
-  grep -qx "TERMINFO_DIRS=/opt/felis/share/terminfo:" "$1" ||
-    { echo "smoke: a PTY child's TERMINFO_DIRS is not the bundled tree plus the default" >&2; exit 1; }
+  grep -qxE "TERMINFO_DIRS=[^:]*/felis/terminfo/[0-9a-f]+:/opt/felis/share/terminfo:" "$1" ||
+    { echo "smoke: a PTY child's TERMINFO_DIRS is not the daemon's entry, the bundled tree, then the default" >&2; exit 1; }
 }
 
 echo "== a: the CLI runs"

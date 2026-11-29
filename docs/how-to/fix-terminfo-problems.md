@@ -15,15 +15,18 @@ Programs under felis read `TERM=xterm-felis`, so a host with no `xterm-felis` en
 Run `felis doctor` to see whether this host has the entry and which file path it found (see
 [cli.md](../reference/cli.md#doctor)). An obsolete copy in `~/.terminfo` can shadow the packaged entry.
 
-The Nix package and the Linux and macOS archives bundle the compiled entry, and the daemon adds it to `TERMINFO_DIRS`
-for every session it starts. When `felis doctor` finds the entry but a session reports an unknown terminal, run
-`echo $TERMINFO_DIRS` in that session. If it does not name the felis tree you installed, the session belongs to a daemon
-from another install or an older build: stop it with `felis daemon stop` and open a new window. If it does, the first
-line of `infocmp xterm-felis` names the file that answers, which shows a stale copy under `TERMINFO` or `~/.terminfo`;
-an error instead means no directory in the search holds an entry that reader can parse. On a system built from source,
-compile the entry with `tic` as shown in [Install](install.md#build-from-source); for a remote host, see the next
-section. An entry compiled by hand into `~/.terminfo` shadows later updates to the packaged one, so leave that directory
-alone on a system where Nix manages felis.
+The daemon writes the entry it carries to a `felis/terminfo/<digest>` directory under your local data directory and adds
+that directory to `TERMINFO_DIRS` for every session it starts
+([terminal-identity.md](../reference/terminal-identity.md#the-terminfo-entry) names the path). `felis doctor` searches
+only its own lookup path, so outside a session it can report a miss that sessions do not have. When a session reports an
+unknown terminal, run `echo $TERMINFO_DIRS` in that session. If it names no `felis/terminfo/` directory, the daemon
+could not write the entry, and its log ([cli.md](../reference/cli.md) "Log files") says why; a daemon from an older
+build lists its install tree instead, and `felis daemon stop` followed by a new window replaces it. If it does name one,
+the first line of `infocmp xterm-felis` names the file that answers, which shows a stale copy under `TERMINFO` or
+`~/.terminfo`; an error instead means no directory in the search holds an entry that reader can parse. On a system built
+from source, compile the entry with `tic` as shown in [Install](install.md#build-from-source); for a remote host, see
+the next section. An entry compiled by hand into `~/.terminfo` shadows later updates to the packaged one, so leave that
+directory alone on a system where Nix manages felis.
 
 If you cannot install terminfo entries on a remote system, configure the daemon to advertise a compatible generic
 terminal identifier:

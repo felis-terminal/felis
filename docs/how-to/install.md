@@ -94,10 +94,9 @@ for bash, zsh and fish, and the `felis(1)` man pages. Where no bottle applies, a
 the formula from source. Of the platforms Homebrew runs on, felis supports only these two
 ([workspace.md](../reference/workspace.md) "Build and platform matrix").
 
-On macOS the daemon hands every session the entry bundled in `felis.app`, so programs in those sessions recognize
-`TERM=xterm-felis` whether the window was opened from Finder or through `felis`; on Linux, `felis` adds the formula's
-terminfo directory to `TERMINFO_DIRS` for the sessions it starts. A program that reads the entry outside those sessions,
-such as a `tmux` server started elsewhere, needs it on its own search path:
+The daemon hands every session the entry it carries, so programs in those sessions recognize `TERM=xterm-felis` whether
+the window was opened from Finder or through `felis`. A program that reads the entry outside those sessions, such as a
+`tmux` server started elsewhere, needs the formula's copy on its own search path:
 
 ```sh
 export TERMINFO_DIRS="$(brew --prefix felis)/share/terminfo:"
@@ -143,9 +142,9 @@ Three things come from the host:
 - **Host libraries linked against glibc 2.42 or older.** The host's driver libraries and libfontconfig load into a
   process running the archive's glibc 2.42. On a host whose libraries need a newer glibc, use a newer archive.
 
-The compiled `xterm-felis` entry is at `share/terminfo`, and the daemon adds that directory to `TERMINFO_DIRS` for every
-session it starts, so programs in those sessions recognize `TERM=xterm-felis` with no setup. Only a program that reads
-the entry outside those sessions, such as a `tmux` server started elsewhere, needs a copy in your own tree:
+The daemon hands every session the entry it carries, so programs in those sessions recognize `TERM=xterm-felis` with no
+setup. Only a program that reads the entry outside those sessions, such as a `tmux` server started elsewhere, needs the
+archive's copy, at `share/terminfo`, in your own tree:
 
 ```sh
 cp -r ~/.local/opt/felis-x86_64-linux/share/terminfo/. ~/.terminfo/
@@ -188,10 +187,10 @@ authorizes only the app, so `bin/felis` still needs the `xattr` command.
 Move the tree whole and keep it together: `bin/felis` runs the CLI inside `felis.app`. The archive needs no Nix
 installation.
 
-The compiled `xterm-felis` entry is at `share/terminfo`, and `felis.app` carries a copy that the daemon adds to
-`TERMINFO_DIRS` for every session it starts, so programs in those sessions recognize `TERM=xterm-felis` with no setup,
-whether the window was opened from Finder or through `bin/felis`. Only a program that reads the entry outside those
-sessions, such as a `tmux` server started elsewhere, needs a copy in your own tree:
+The daemon hands every session the entry it carries, so programs in those sessions recognize `TERM=xterm-felis` with no
+setup, whether the window was opened from Finder or through `bin/felis`. Only a program that reads the entry outside
+those sessions, such as a `tmux` server started elsewhere, needs the archive's copy, at `share/terminfo`, in your own
+tree:
 
 ```sh
 cp -r ~/Applications/felis/share/terminfo/. ~/.terminfo/
@@ -239,8 +238,8 @@ clipboard through `wlr_data_control_v1`, even for a copy issued while the window
 feature uses XWayland's X11 selection, as GNOME sessions always do; with XWayland disabled, felis falls back to an
 in-process clipboard.
 
-Installing outside Nix requires setting up the terminfo entry, shell completions, and Linux runtime library wrappers
-manually. Compile the terminfo entry once with `tic`:
+Installing outside Nix requires setting up shell completions and Linux runtime library wrappers manually. Sessions get
+the terminfo entry from the daemon; for programs started outside them, compile it once with `tic`:
 
 ```sh
 tic -x crates/felis-daemon/terminfo/felis.terminfo   # writes into ~/.terminfo

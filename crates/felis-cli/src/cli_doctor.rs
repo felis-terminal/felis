@@ -734,9 +734,8 @@ fn config_check(source: &ConfigSource) -> Check {
     }
 }
 
-/// A missing entry is invisible from inside felis: the daemon stamps
-/// `TERM=xterm-felis` whether or not the database has it
-/// (docs/how-to/fix-terminfo-problems.md).
+/// Searches this process's lookup path, not the copy the daemon lists
+/// in its sessions (docs/how-to/fix-terminfo-problems.md).
 #[cfg(unix)]
 fn terminfo_check() -> Check {
     match terminfo_entry(FELIS_TERM) {
@@ -749,8 +748,9 @@ fn terminfo_check() -> Check {
             "terminfo",
             Status::Fail,
             format!(
-                "no {FELIS_TERM} entry in this machine's terminfo database; \
-                 TUIs will degrade. See docs/how-to/fix-terminfo-problems.md \
+                "no {FELIS_TERM} entry on this process's terminfo search path; \
+                 felis sessions resolve the copy the daemon writes, programs started \
+                 elsewhere with TERM={FELIS_TERM} do not. See docs/how-to/fix-terminfo-problems.md \
                  (from a source checkout: `tic -x crates/felis-daemon/terminfo/felis.terminfo`)"
             ),
         ),

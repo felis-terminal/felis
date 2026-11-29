@@ -177,9 +177,8 @@ pub(crate) const NOTIFY_SOCKET_ENV: &str = "NOTIFY_SOCKET";
 const DEFAULT_TERM: &str = "xterm-felis";
 
 /// The source of the `xterm-felis` terminfo entry every session's `TERM`
-/// names. An embedder that serves sessions from its own executable
-/// compiles it (`tic -x`) into a directory of its choosing and names that
-/// directory in [`serve::DaemonCaps::terminfo_dir`].
+/// names, for a database the daemon's own copy does not reach (a system
+/// install, a host reached by ssh).
 pub const TERMINFO_SOURCE: &str = include_str!("../terminfo/felis.terminfo");
 
 const DEFAULT_TERM_PROGRAM: &str = "felis";

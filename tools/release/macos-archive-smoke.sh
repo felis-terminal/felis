@@ -103,8 +103,14 @@ env -u TERMINFO_DIRS -u TERMINFO HOME="$run_dir/home" \
   '{ printf "%s\n" "${TERMINFO_DIRS-}"; /usr/bin/tput colors 2>&1; echo "status=$?"; } >"$1.tmp"; mv "$1.tmp" "$1"' \
   sh "$run_dir/bare.out"
 await_file "$run_dir/bare.out"
-if [ "$(cat "$run_dir/bare.out" 2>/dev/null)" != "$(printf '%s\n256\nstatus=0' "$app/Contents/Resources/terminfo:")" ]; then
-  echo "a bundle-only session saw TERMINFO_DIRS, then tput colors, as: $(cat "$run_dir/bare.out" 2>/dev/null)" >&2
+bare=$(cat "$run_dir/bare.out" 2>/dev/null || true)
+case "$bare" in
+"$run_dir/home/Library/Application Support/felis/terminfo/"*":
+256
+status=0") ;;
+*)
+  echo "a bundle-only session saw TERMINFO_DIRS, then tput colors, as: $bare" >&2
   exit 1
-fi
+  ;;
+esac
 "$tree/bin/felis" --socket "$bare_sock" daemon stop --force

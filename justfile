@@ -132,6 +132,17 @@ proto:
 proto-compat base="":
     python3 tools/proto/compat.py {{ base }}
 
+# Recompile the terminfo entry the daemon embeds from felis.terminfo.
+# The terminfo pre-commit hook fails when the committed copy is stale.
+[group('lint')]
+terminfo:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    bash nix/compile-terminfo.sh crates/felis-daemon/terminfo/felis.terminfo "$out"
+    cp "$(find "$out" -type f -name xterm-felis)" crates/felis-daemon/terminfo/xterm-felis
+
 # Regenerate the Unicode property tables from the pinned UCD (dev shell).
 # The unicode-tables pre-commit hook runs this and fails on a stale committed copy.
 [group('lint')]

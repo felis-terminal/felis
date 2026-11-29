@@ -129,22 +129,17 @@ fn no_terminfo_dir_leaves_the_requested_terminfo_dirs_as_it_is() {
     );
 }
 
-/// The embedder's directory, not the one beside the test binary, reaches
-/// the child, on the plain create and on the bare launch retried after an
-/// unusable cwd.
+/// The directory the daemon writes its entry to reaches the child, on the
+/// plain create and on the bare launch retried after an unusable cwd.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_caps_terminfo_dir_reaches_a_created_session_and_a_cwd_retry() {
+async fn the_daemon_terminfo_dir_reaches_a_created_session_and_a_cwd_retry() {
     let tmp = private_dir();
     let path = tmp.path().join("daemon.sock");
-    let terminfo = tmp.path().join("ti");
+    let terminfo = crate::terminfo::materialized_dir().expect("the entry is written");
     let pool = Arc::new(Mutex::new(SessionPool::new()));
     let factory = shell_factory(r#"printf 'TI=%s|' "$TERMINFO_DIRS"; sleep 0.5"#);
-    let caps = DaemonCaps {
-        terminfo_dir: Some(terminfo.clone()),
-        ..DaemonCaps::default()
-    };
-    spawn_daemon_with_caps(&path, pool, factory, caps);
+    spawn_daemon_with_caps(&path, pool, factory, DaemonCaps::default());
     let expected = format!("TI={}:|", terminfo.display());
 
     for cwd in ["", "/felis-no-such-directory-for-tests"] {

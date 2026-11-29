@@ -32,6 +32,7 @@ getrandom = { workspace = true }
 png = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+directories = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }
@@ -41,9 +42,6 @@ rustix = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { workspace = true }
 objc2-core-foundation = { workspace = true }
-
-[target.'cfg(windows)'.dependencies]
-directories = { workspace = true }
 
 [dev-dependencies]
 felis-transport = { workspace = true, features = ["test-util"] }

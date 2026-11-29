@@ -308,10 +308,6 @@ pub struct DaemonCaps {
     pub shutdown: Arc<Shutdown>,
     /// The in-place upgrade's barrier and the listening socket it carries.
     pub upgrade: Arc<crate::upgrade::UpgradeState>,
-    /// Listed first in every session's `TERMINFO_DIRS` on Unix; defaults to
-    /// the directory shipped beside this executable. An embedder names where
-    /// it compiled [`crate::TERMINFO_SOURCE`]; `None` adds nothing.
-    pub terminfo_dir: Option<PathBuf>,
 }
 
 /// The daemon's own exit signal: one sender for the process, watched by
@@ -390,7 +386,6 @@ impl Default for DaemonCaps {
             handshake: HandshakeDeadlines::default(),
             shutdown: Shutdown::new(),
             upgrade: crate::upgrade::UpgradeState::new(),
-            terminfo_dir: crate::terminfo::shipped_dir().map(Path::to_path_buf),
         }
     }
 }
@@ -1221,7 +1216,10 @@ async fn create_session(
         env_base_source(&args, relay_env),
         caps.agent.as_deref(),
         caps.endpoint.as_deref(),
-        caps.terminfo_dir.as_deref(),
+        cfg!(unix)
+            .then(crate::terminfo::materialized_dir)
+            .flatten()
+            .as_deref(),
         felis_pty::Size {
             rows: dims.rows,
             cols: dims.cols,

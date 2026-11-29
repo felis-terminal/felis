@@ -581,7 +581,7 @@ Exit codes: `0` when the daemon is upgrading; `1` when it refused; `2` if unreac
 ```
 ok      daemon         running, build 0.1.0 (e3abf80c9d21), negotiated wire 1.0
 warn    config         ~/.config/felis/config.toml: 2 warning(s)
-fail    terminfo       no xterm-felis entry in terminfo database
+fail    terminfo       no xterm-felis entry on this process's terminfo search path
 ok      gpu            AMD Radeon RX 7900 XT (vulkan, discrete_gpu, radv)
 ok      clipboard      OS clipboard reachable
 ok      remote_helper  ssh at /usr/bin/ssh
@@ -598,7 +598,7 @@ JSON output (`--format json`):
 | `daemon`         | Daemon connectivity and protocol major compatibility.                  | Protocol major mismatch. Not running, undialable, unverified, refused, or at capacity reports `warn`.      |
 | `daemon-sibling` | What the default endpoint holds while this shell is stamped elsewhere. | A daemon answering it reports `warn`; a cold default reports `ok`. Emitted on the local Unix carrier only. |
 | `config`         | `config.toml` syntax and validation.                                   | Configuration parse errors. Warnings report `warn`.                                                        |
-| `terminfo`       | `xterm-felis` entry presence in terminfo database.                     | Entry not found on Unix systems.                                                                           |
+| `terminfo`       | `xterm-felis` entry on the invoking process's terminfo search path.    | Entry not found on Unix systems.                                                                           |
 | `gpu`            | WGPU graphics adapter initialization.                                  | No adapter found. CPU fallback adapters report `warn`.                                                     |
 | `clipboard`      | OS clipboard accessibility.                                            | Unavailable clipboard reports `warn` (falls back to in-process clipboard).                                 |
 | `remote_helper`  | SSH executable availability on `PATH`.                                 | Missing executable reports `warn`.                                                                         |

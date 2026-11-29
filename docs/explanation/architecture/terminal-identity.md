@@ -59,10 +59,13 @@ felis implements, not about what its readers can parse.
 
 ## Why the daemon hands sessions the entry
 
-The process that stamps `TERM=xterm-felis` is the one that has to make it resolvable, so the daemon adds the entry
-shipped beside its own executable to each session's `TERMINFO_DIRS`
-([the reference twin](../../reference/terminal-identity.md#the-terminfo-entry) states the lookup). Two alternatives are
-rejected:
+The process that stamps `TERM=xterm-felis` is the one that has to make it resolvable, so the daemon writes the entry it
+carries to a per-user directory and adds that directory to each session's `TERMINFO_DIRS`
+([the reference twin](../../reference/terminal-identity.md#the-terminfo-entry) states the lookup). The entry travels
+inside the daemon binary because one daemon serves every client of a user, and whichever executable spawned it decides
+for all of them: a lookup relative to the daemon's own executable resolves nothing for a client that serves the daemon
+from its own binary, and every later session of the user, including those `felis` creates, would carry an unresolvable
+`TERM`. Five alternatives are rejected:
 
 - **Export it from the archive launchers alone.** A macOS window opened from Finder runs the bundle's client directly
   and passes through no launcher, and the daemon it autospawns keeps serving every later window on the same socket, so
@@ -70,6 +73,13 @@ rejected:
   commands they run in-process, `felis doctor` among them.
 - **Add it in the client.** Sessions are also created by `felis sessions spawn` and any other IPC client, and a daemon
   started by one install serves the clients of another; only the daemon sees every spawn.
+- **Inline entry data in `TERMINFO`** (the `hex:` and `b64:` forms): ncurses 6.1 reads them, macOS's 6.0 does not, and
+  that reader is the one the entry is shaped for.
+- **Compile the entry at runtime with the host `tic`**: `tic` may be absent, and macOS's resolves `use=` against Apple's
+  own `xterm-256color` (the first alternative under "Why the entry is trimmed and 16-bit").
+- **Write it under the cache or `/tmp` directory.** Sessions live for weeks: macOS purges `~/Library/Caches` under
+  storage pressure and tmp cleaners age regular files in `/tmp`, either of which removes the entry from under a running
+  session. The local data directory is not purged.
 
 ## Why the entry reaches ssh hosts through a shell function
 

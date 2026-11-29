@@ -37,12 +37,21 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
 
+### Changed
+
+- **Terminal identity**: the daemon carries the compiled `xterm-felis` entry and writes it under the local data
+  directory (`~/.local/share/felis/terminfo/` on Linux, `~/Library/Application Support/felis/terminfo/` on macOS), which
+  it lists in every session's `TERMINFO_DIRS`, so sessions resolve `TERM=xterm-felis` whichever executable started the
+  daemon. Sessions no longer read the install tree's `share/terminfo`.
+
 ### Removed
 
 - **Library**: `felis-client-core` no longer exports `begin_stream`, `open_stream` or `OpenStreamError`, and
   `Connection`'s `reader`, `writer` and `driver` fields and `next_frame` are private: a client reads through
   `next_event` and opens streams through `Outbox::open_stream` or the connection's verbs, and `Connection::into_parts`
   hands a frame-forwarding tool the raw halves.
+- **Library**: `felis-daemon`'s `DaemonCaps::terminfo_dir`. A spawn request's `TERMINFO_DIRS` still reaches the session,
+  behind the daemon's directory.
 
 ### Fixed
 

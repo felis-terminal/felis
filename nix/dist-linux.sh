@@ -23,9 +23,10 @@
 # launcher export reaches the user's shells. LOCPATH and GCONV_PATH
 # would make a host glibc read bundled data and crash; XLOCALEDIR names
 # the upstream X11 locale tree, which is what a host program would have
-# read anyway, and TERMINFO_DIRS is meant for those shells, whose
-# TERM=xterm-felis the host's database lacks. Its trailing empty element
-# keeps the host's default directories searched.
+# read anyway, and TERMINFO_DIRS resolves xterm-felis for the commands
+# the launcher runs in-process (`felis doctor`); sessions get the copy
+# the daemon writes ahead of it. Its trailing empty element keeps the
+# host's default directories searched.
 #
 # Why the launcher resolves its own symlinks: users link bin/felis into
 # a directory on PATH, and the tree is found from the link's target. A
