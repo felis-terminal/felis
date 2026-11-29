@@ -605,8 +605,8 @@ writes, is malformed and takes the corruption path.
 
 A `Welcome` puts the connection in the `Setup` phase ("Connection phases" above), from which it may attach, create, run
 an `Ops` verb, or subscribe, and nothing else. A `ConnToClientMsg::Refused` arrives instead when the peer reaches for a
-family its mode does not admit before it has attached; after that, a denial is the request's own typed error ("Ops (kind
-= 5)" below).
+family its mode does not admit before it has attached; after that, a denial is the request's own typed error ("Ops
+(kind = 5)" below).
 
 Skew a client can meet, and where each is reported:
 

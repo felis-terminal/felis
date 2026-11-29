@@ -435,6 +435,8 @@
               builtins.toJSON {
                 printWidth = 120;
                 proseWrap = "always";
+                # Fenced examples are hand-formatted: config.md aligns its TOML by column.
+                embeddedLanguageFormatting = "off";
               }
             ))
             "--write"

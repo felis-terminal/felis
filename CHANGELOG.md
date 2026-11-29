@@ -642,9 +642,9 @@ commands in place of `felis frontend <name>`.
 
 ### Fixed
 
-- A variation sequence such as `葛󠄀` (U+845B U+E0100) draws its variant glyph when the font that draws the base
-  character defines one (Noto Sans CJK JP and HackGen do; Moralerspace does not). felis does not switch to another font
-  for the sequence, so with a font that lacks the variant the default glyph stays.
+- A variation sequence such as `葛󠄀` (U+845B U+E0100) draws its variant glyph when the font that draws the base character
+  defines one (Noto Sans CJK JP and HackGen do; Moralerspace does not). felis does not switch to another font for the
+  sequence, so with a font that lacks the variant the default glyph stays.
 - Resizing the window while a shell waits at an `OSC 133` prompt no longer leaves a stale copy of the prompt's first
   line on every resize (zsh or fish with a prompt line that fills the width). felis blanks the prompt and lets the shell
   repaint it, as kitty and Ghostty do; a shell that does not repaint opts out with `OSC 133;A;redraw=0`.
@@ -681,9 +681,9 @@ commands in place of `felis frontend <name>`.
   longer dropped whole when each of its characters fits; only a character too big for the screen or the scroll region is
   dropped. A combining mark or VS16 in the run stays with its character, and a `w` narrower than the glyph no longer
   leaves the glyph's right half outside the block.
-- A zero-width joiner between characters that are not both emoji (`👩‍字`, `क‍ख‍ग`, `x‍👍`) no longer collapses them
-  into one two-cell glyph: they take the cells the application counts (4, 3 and 3), so the rest of the line stays where
-  the application put it.
+- A zero-width joiner between characters that are not both emoji (`👩‍字`, `क‍ख‍ग`, `x‍👍`) no longer collapses them into
+  one two-cell glyph: they take the cells the application counts (4, 3 and 3), so the rest of the line stays where the
+  application put it.
 - Querying grapheme cluster mode (`CSI ? 2027 $ p`) reports it permanently set (`3`) rather than set (`1`), so an
   application can tell that turning it off has no effect.
 - The cursor, a selection, and the bidi-override warning cover both cells of a wide character (`字`, `あ`, an emoji),
