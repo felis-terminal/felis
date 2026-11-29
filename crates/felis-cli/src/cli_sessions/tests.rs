@@ -2,7 +2,8 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use felis_client_core::protocol::{InputMsg, SendOutcome, SendRefusal, SendStep as WireStep};
-use felis_client_core::protocol::{RetargetCarrier, RetargetLanding, RetargetTarget, SessionInfo};
+use felis_client_core::protocol::{RetargetCarrier, RetargetLanding, RetargetTarget};
+use felis_client_core::sessions::key_event;
 use felis_client_core::{Connection, Reconnector};
 use felis_protocol::codec;
 use felis_protocol::messages::MAX_PASTE_BYTES;
@@ -11,11 +12,11 @@ use super::{
     SessionOp,
     attachment::{RetargetArgs, local_carrier, retarget_from_args, staged_retarget},
     mutate::{
-        SendStep, SendSteps, StepOrigin, chord_key_event, cmd_send, collect_send_payload,
-        read_send_payload, resolve_spawn_cwd, tag_result, wire_steps,
+        SendStep, SendSteps, cmd_send, collect_send_payload, read_send_payload, resolve_spawn_cwd,
+        send_plan, tag_result,
     },
     plan,
-    read::{RowEncoding, cmd_search, session_passes_tag_filter},
+    read::{RowEncoding, cmd_search},
 };
 use crate::cli_output::{Format, PointFormat, Reporter, SessionRef};
 
@@ -28,10 +29,6 @@ fn retarget_args() -> RetargetArgs {
         attachment: None,
         format: Format::Human,
     }
-}
-
-fn staging_out() -> Reporter {
-    Reporter::point(Format::Human)
 }
 
 /// One assertion per carrier arm: a wrong mapping is silent on the
@@ -234,29 +231,6 @@ fn tag_result_emits_an_always_present_sorted_array() {
     assert_eq!(emptied["tags"], serde_json::json!([]));
 }
 
-fn tagged(tags: &[&str]) -> SessionInfo {
-    SessionInfo {
-        tags: tags.iter().map(|t| (*t).to_owned()).collect(),
-        ..crate::test_support::session_info(1)
-    }
-}
-
-#[test]
-fn empty_tag_filter_passes_every_session() {
-    assert!(session_passes_tag_filter(&tagged(&[]), &[]));
-    assert!(session_passes_tag_filter(&tagged(&["work"]), &[]));
-}
-
-#[test]
-fn tag_filter_matches_on_any_requested_tag() {
-    // "Any of": one of several requested tags passes; none is
-    // filtered out.
-    let filter = vec!["work".to_owned(), "agent".to_owned()];
-    assert!(session_passes_tag_filter(&tagged(&["agent"]), &filter));
-    assert!(!session_passes_tag_filter(&tagged(&["personal"]), &filter));
-    assert!(!session_passes_tag_filter(&tagged(&[]), &filter));
-}
-
 /// Every `--ansi` / `--format` pairing resolves; `--ansi --format
 /// jsonl` yields both fields.
 #[test]
@@ -358,7 +332,7 @@ async fn send_against(
         felis_protocol::ConnectionMode::Ops,
     );
     let out = Reporter::point(Format::Human);
-    let built = wire_steps(&out, bytes.to_vec(), raw, steps).expect("steps a daemon takes");
+    let built = send_plan(&out, bytes.to_vec(), raw, steps).expect("steps a daemon takes");
     let code = cmd_send(conn, &out, SEND_TEST_PREFIX, built, steps, None)
         .await
         .expect("send completes");
@@ -388,7 +362,7 @@ async fn send_exit_code_when_the_daemon_drops_mid_send() -> i32 {
         felis_protocol::ConnectionMode::Ops,
     );
     let out = Reporter::point(Format::Json);
-    let built = wire_steps(&out, b"hi".to_vec(), true, &[]).expect("one raw step");
+    let built = send_plan(&out, b"hi".to_vec(), true, &[]).expect("one raw step");
     let code = cmd_send(conn, &out, SEND_TEST_PREFIX, built, &[], None)
         .await
         .expect("send reports rather than panicking");
@@ -581,7 +555,7 @@ async fn send_with_raw_emits_the_payload_as_key_bytes() {
 /// serves it and a GUI keystroke.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn key_enter_rides_its_own_structured_frame_after_the_payload() {
-    let enter = InputMsg::Key(chord_key_event(&"enter".parse().expect("chord")));
+    let enter = InputMsg::Key(key_event(&"enter".parse().expect("chord")));
 
     let frames = input_frames_from_send(b"echo hi", false, &["enter"]).await;
     assert_eq!(
@@ -591,56 +565,6 @@ async fn key_enter_rides_its_own_structured_frame_after_the_payload() {
 
     let frames = input_frames_from_send(b"echo hi", true, &["enter"]).await;
     assert_eq!(frames, vec![InputMsg::KeyBytes(b"echo hi".to_vec()), enter],);
-}
-
-/// A chord reaches the daemon as the facts it encodes from, and the
-/// composed text is present only where a real keyboard would deliver
-/// one: under Ctrl / Alt / Super the encoder derives the bytes
-/// itself.
-#[test]
-fn a_chord_becomes_the_key_event_a_keystroke_would() {
-    use felis_client_core::protocol::{Key, KeyEventKind, KeyLocation, NamedKey};
-
-    let event =
-        |spell: &str| chord_key_event(&spell.parse::<felis_client_core::Chord>().expect("chord"));
-
-    let up = event("up");
-    assert_eq!(up.key, Key::Named(NamedKey::ArrowUp));
-    assert_eq!(up.text, None);
-    assert_eq!(up.kind, KeyEventKind::Press);
-    assert_eq!(up.location, KeyLocation::Standard);
-
-    let plain = event("a");
-    assert_eq!(plain.key, Key::Character("a".into()));
-    assert_eq!(plain.text.as_deref(), Some("a"));
-
-    let ctrl_c = event("ctrl+c");
-    assert_eq!(ctrl_c.key, Key::Character("c".into()));
-    assert_eq!(ctrl_c.text, None);
-    assert!(ctrl_c.mods.control_key());
-}
-
-/// `A`, `shift+A` and `shift+a` are one chord, and a keyboard
-/// delivers that keystroke as `A` with `A` composed.
-#[test]
-fn a_shifted_letter_chord_sends_the_uppercase_letter() {
-    use felis_client_core::protocol::Key;
-
-    let event =
-        |spell: &str| chord_key_event(&spell.parse::<felis_client_core::Chord>().expect("chord"));
-    for spell in ["A", "shift+A", "shift+a"] {
-        let shifted = event(spell);
-        assert_eq!(shifted.key, Key::Character("A".into()), "{spell}");
-        assert_eq!(shifted.text.as_deref(), Some("A"), "{spell}");
-        assert!(shifted.mods.shift_key(), "{spell}");
-    }
-
-    let ctrl_shift = event("ctrl+shift+a");
-    assert_eq!(ctrl_shift.key, Key::Character("A".into()));
-    assert_eq!(ctrl_shift.text, None);
-
-    let shift_digit = event("shift+1");
-    assert_eq!(shift_digit.key, Key::Character("1".into()));
 }
 
 fn send_steps(argv: &[&str]) -> Vec<SendStep> {
@@ -706,31 +630,10 @@ async fn mouse_steps_follow_the_paste_in_order_with_the_keys() {
         frames,
         [
             InputMsg::Paste(b"x".to_vec()),
-            InputMsg::Key(chord_key_event(&"escape".parse().expect("chord"))),
+            InputMsg::Key(key_event(&"escape".parse().expect("chord"))),
             click(MouseAction::Press),
             click(MouseAction::Release),
         ],
-    );
-}
-
-/// The daemon names a refused step by its index among the wire steps,
-/// so each wire step maps back to the argument it came from, a click's
-/// release included.
-#[test]
-fn each_wire_step_maps_to_the_argument_it_came_from() {
-    let steps = send_steps(&["--key", "enter", "--mouse", "click:3,4"]);
-    let out = staging_out();
-    let (wire, origins) =
-        wire_steps(&out, b"x".to_vec(), false, &steps).expect("the steps are well-formed");
-    assert_eq!(wire.len(), 4, "the paste, the key, the press, the release");
-    assert_eq!(
-        origins,
-        [
-            StepOrigin::Payload,
-            StepOrigin::Arg(0),
-            StepOrigin::Arg(1),
-            StepOrigin::Arg(1),
-        ]
     );
 }
 

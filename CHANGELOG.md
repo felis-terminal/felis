@@ -26,6 +26,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 - **Library**: `felis-client-core`'s `Outbox::send_input` and `Outbox::send_session` queue a typed input or session
   message. A send over a per-operation limit fails with `SendError::OverLimit` and one the daemon is too old for with
   `SendError::MinorTooOld`; `protocol::limits` holds the limits a client shapes its input to.
+- **Library**: `felis-client-core`'s `sessions` module runs the session verbs `felis sessions` does over one
+  `Connection`: `resolve` a prefix, build a `SendPlan` of payload, chords and mouse events checked against the daemon's
+  limits, `send` it or `send_and_wait` for the command it starts, `capture` a session's rows and `search` them, each
+  with typed results and errors.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
 

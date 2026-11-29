@@ -1,22 +1,16 @@
-use std::ops::ControlFlow;
-
 use anyhow::Result;
+use felis_client_core::Connection;
 use felis_client_core::json::{rfc3339_utc, roster_short_id};
-use felis_client_core::protocol::{AttachCarrier, SessionInfo};
+use felis_client_core::protocol::AttachCarrier;
 use felis_client_core::protocol::{
-    ByteSpan, ColSpan, RegionSource, SearchOptions, SearchSource, SearchToClientMsg,
-    SearchToDaemonMsg, SessionHex,
+    ByteSpan, ColSpan, RegionSource, SearchOptions, SearchSource, SearchToClientMsg, SessionHex,
 };
-use felis_client_core::{ConnectError, Connection, check_session_addressed, check_value_minor};
+use felis_client_core::sessions::{self, CaptureOptions, CapturedRow, Resolved};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::{
-    checked_roster,
-    driver::{DrainTick, Drained, Stall, drain_frames, region_item, search_item},
-    session_info_by_prefix,
-};
+use super::{checked_roster, session_failure};
 use crate::cli_output::{
-    CaptureRow, ErrorKind, Format, ListResult, Reporter, SearchMatch, SessionObject, stdoutln,
+    CaptureRow, Format, ListResult, Reporter, SearchMatch, SessionObject, stdoutln,
 };
 
 /// "No daemon" (exit 2) and "0 sessions" (exit 0) are distinct
@@ -37,7 +31,7 @@ where
     let filtered = || {
         sessions
             .iter()
-            .filter(|s| session_passes_tag_filter(s, tag_filter))
+            .filter(|s| sessions::has_any_tag(s, tag_filter))
     };
     if out.machine() {
         // `short_id` is shortened against the whole roster, not the
@@ -74,9 +68,9 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let (session, short_id) = match session_info_by_prefix(&mut conn, out, id).await {
-        Ok(v) => v,
-        Err(code) => return Ok(code),
+    let Resolved { session, short_id } = match sessions::resolve(&mut conn, id).await {
+        Ok(resolved) => resolved,
+        Err(err) => return Ok(session_failure(out, "info", &err)),
     };
     let session = &session;
     if out.machine() {
@@ -185,118 +179,6 @@ impl RowEncoding {
     }
 }
 
-struct CapturedRow {
-    row: i32,
-    text: String,
-    ansi: Option<String>,
-    soft_wrap_continued: bool,
-}
-
-fn open_stream_failure(out: &Reporter, verb: &str, err: &ConnectError) -> i32 {
-    let kind = match err {
-        ConnectError::Driver(_) => ErrorKind::Protocol,
-        ConnectError::MinorTooOld { .. } => ErrorKind::Unsupported,
-        _ => ErrorKind::DaemonLost,
-    };
-    out.fail(kind, format!("{verb}: open a stream: {err}"))
-}
-
-/// Request and drain the region row stream.
-/// Returns rows, range-closing exit code, and abandon reason if any.
-/// A stream missing its terminal returns `Err(2)` so consumers never
-/// mistake a truncated capture for a complete one.
-async fn drain_region_rows<R, W>(
-    conn: &mut Connection<R, W>,
-    out: &Reporter,
-    session: u128,
-    source: RegionSource,
-    encoding: RowEncoding,
-    max_rows: Option<u32>,
-) -> Result<(Vec<CapturedRow>, Option<u32>, Option<(ErrorKind, String)>), i32>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    use felis_client_core::protocol::{RegionToClientMsg, RegionToDaemonMsg};
-
-    // The client allocates the id, so the opening request already
-    // names what a cancel or a terminal refers to.
-    let stream = conn
-        .open_session_stream(&RegionToDaemonMsg::Rows {
-            source,
-            ansi: encoding.wants_ansi(),
-            max_rows,
-            session: Some(session),
-        })
-        .await
-        .map_err(|e| open_stream_failure(out, "capture", &e))?;
-
-    let mut rows = Vec::new();
-    let mut exit_code = None;
-    let mut daemon_errored: Option<(ErrorKind, String)> = None;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    drain_frames(
-        conn,
-        stream,
-        Some(deadline),
-        std::time::Duration::from_secs(1),
-        region_item,
-        |tick| match tick {
-            DrainTick::TimedOut => Stall::Retry,
-            DrainTick::Eof => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                "capture: daemon closed the connection mid-capture",
-            )),
-            DrainTick::DeadlineExceeded => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                "capture: the daemon did not finish the region in time",
-            )),
-            DrainTick::Error(e) => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                format!("capture: connection error: {e}"),
-            )),
-            DrainTick::Corrupt(err) => Stall::Fail(out.fail(
-                ErrorKind::Protocol,
-                format!("capture: daemon sent an unreadable frame: {err}"),
-            )),
-        },
-        |msg| match msg {
-            Drained::Item(RegionToClientMsg::Row {
-                row,
-                text,
-                ansi,
-                soft_wrap_continued,
-            }) => {
-                rows.push(CapturedRow {
-                    row,
-                    text,
-                    ansi,
-                    soft_wrap_continued,
-                });
-                ControlFlow::Continue(())
-            }
-            // `RowsDone` carries the exit code, but the stream is not
-            // over until its terminal lands.
-            Drained::Item(RegionToClientMsg::RowsDone { exit_code: code }) => {
-                exit_code = code;
-                ControlFlow::Continue(())
-            }
-            Drained::Item(_) => ControlFlow::Continue(()),
-            Drained::End { .. } => ControlFlow::Break(()),
-            Drained::Failed { reason, detail } => {
-                daemon_errored = Some((
-                    ErrorKind::from_stream_reason(reason),
-                    format!("{}: {detail}", reason.as_str()),
-                ));
-                ControlFlow::Break(())
-            }
-        },
-    )
-    .await?;
-
-    Ok((rows, exit_code, daemon_errored))
-}
-
 /// The daemon indexes rows in the region's own coordinate space
 /// (scrollback negative, live grid `0..rows`, mark ranges from 0) and
 /// applies the `--lines` tail before anything crosses the wire.
@@ -312,29 +194,25 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    // Before the prefix lookup: a daemon without session-addressed
-    // reads is refused with nothing written.
-    if let Err(e) = check_session_addressed(conn.effective_minor) {
-        return Ok(out.fail(ErrorKind::Unsupported, format!("capture: {e}")));
-    }
-    let (session, _short_id) = match session_info_by_prefix(&mut conn, out, id_prefix).await {
-        Ok(v) => v,
-        Err(code) => return Ok(code),
+    let options = CaptureOptions {
+        source,
+        ansi: encoding.wants_ansi(),
+        max_rows: lines,
     };
-    let (rows, exit_code, errored) =
-        match drain_region_rows(&mut conn, out, session.id, source, encoding, lines).await {
-            Ok(v) => v,
-            Err(code) => return Ok(code),
-        };
-
-    print_capture(out, &rows, encoding);
-    // A daemon-reported failure closes the stream as its failing
-    // terminal: the rows already emitted stand, and the terminal says
-    // the capture is not complete.
-    if let Some((kind, err)) = errored {
-        return Ok(out.fail(kind, format!("capture: {err}")));
+    let capture = match sessions::capture(&mut conn, id_prefix, options).await {
+        Ok(capture) => capture,
+        Err(err) => return Ok(session_failure(out, "capture", &err)),
+    };
+    print_capture(out, &capture.rows, encoding);
+    // The rows already emitted stand; the failing terminal says the
+    // capture is not complete.
+    if let Some(failure) = capture.failed {
+        return Ok(session_failure(out, "capture", &failure.into()));
     }
-    out.end(u64::try_from(rows.len()).unwrap_or(u64::MAX), exit_code);
+    out.end(
+        u64::try_from(capture.rows.len()).unwrap_or(u64::MAX),
+        capture.exit_code,
+    );
     Ok(0)
 }
 
@@ -385,93 +263,29 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut query = SearchToDaemonMsg::Query {
-        query: pattern.to_string(),
-        options,
-        source,
-        session: None,
+    let opened = sessions::search(&mut conn, id_prefix, pattern.to_owned(), options, source).await;
+    let mut search = match opened {
+        Ok(search) => search,
+        Err(err) => return Ok(session_failure(out, "search", &err)),
     };
-    // Before the prefix lookup: a daemon below the source's minor would
-    // ignore the field and answer a scrollback search in its place.
-    if let Err(e) = check_session_addressed(conn.effective_minor)
-        .and_then(|()| check_value_minor(&query, conn.effective_minor))
-    {
-        return Ok(out.fail(ErrorKind::Unsupported, format!("search: {e}")));
-    }
-
-    let (info, _short_id) = match session_info_by_prefix(&mut conn, out, id_prefix).await {
-        Ok(v) => v,
-        Err(code) => return Ok(code),
-    };
-    let SearchToDaemonMsg::Query { session, .. } = &mut query;
-    *session = Some(info.id);
-
-    let opened = conn.open_session_stream(&query).await;
-    let stream = match opened {
-        Ok(stream) => stream,
-        Err(e) => return Ok(open_stream_failure(out, "search", &e)),
-    };
-
     let mut total: u32 = 0;
-    let mut errored: Option<(ErrorKind, String)> = None;
-    let drained = drain_frames(
-        &mut conn,
-        stream,
-        None,
-        std::time::Duration::from_secs(10),
-        search_item,
-        |tick| match tick {
-            DrainTick::TimedOut => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                "search: the daemon stopped answering mid-search",
-            )),
-            DrainTick::Eof => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                "search: daemon closed the connection mid-search",
-            )),
-            DrainTick::Error(e) => Stall::Fail(out.fail(
-                ErrorKind::DaemonLost,
-                format!("search: connection error: {e}"),
-            )),
-            DrainTick::Corrupt(err) => Stall::Fail(out.fail(
-                ErrorKind::Protocol,
-                format!("search: daemon sent an unreadable frame: {err}"),
-            )),
-            DrainTick::DeadlineExceeded => unreachable!("search sets no deadline"),
-        },
-        |msg| match msg {
-            Drained::Item(SearchToClientMsg::Match {
+    loop {
+        match search.next().await {
+            Ok(Some(SearchToClientMsg::Match {
                 line_index,
                 text,
                 byte_spans,
                 col_spans,
                 ..
-            }) => {
+            })) => {
                 total = total.saturating_add(1);
                 print_search_match(out, line_index, &text, &byte_spans, &col_spans);
-                ControlFlow::Continue(())
             }
-            Drained::End { count } => {
-                out.end(u64::from(count), None);
-                ControlFlow::Break(())
-            }
-            Drained::Failed { reason, detail } => {
-                errored = Some((
-                    ErrorKind::from_stream_reason(reason),
-                    format!("{}: {detail}", reason.as_str()),
-                ));
-                ControlFlow::Break(())
-            }
-        },
-    )
-    .await;
-    if let Err(code) = drained {
-        return Ok(code);
+            Ok(None) => break,
+            Err(err) => return Ok(session_failure(out, "search", &err)),
+        }
     }
-
-    if let Some((kind, err)) = errored {
-        return Ok(out.fail(kind, format!("search: {err}")));
-    }
+    out.end(u64::from(search.count().unwrap_or(total)), None);
     Ok(i32::from(total == 0))
 }
 
@@ -509,10 +323,6 @@ fn search_match<'a>(
             .map(|c| [c.line_index, i64::from(c.col_start), i64::from(c.col_end)])
             .collect(),
     }
-}
-
-pub(super) fn session_passes_tag_filter(s: &SessionInfo, filter: &[String]) -> bool {
-    filter.is_empty() || s.tags.iter().any(|t| filter.iter().any(|f| f == t))
 }
 
 /// One record on one line: `<id> <state>[ <kind>][ <progress>%][ [<app>]][ <title>][: <msg>]`,
