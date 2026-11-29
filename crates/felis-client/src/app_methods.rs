@@ -6,9 +6,9 @@ use super::{
     Modifiers, MouseAction, MouseButton, MouseEvent, MouseState, Offer, PhysicalPosition,
     PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer, SearchDirection,
     SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi, SearchUiMode,
-    Selection, SessionInfo, SessionToDaemonMsg, SwitchState, Theme, TrailRecord, TrailState,
-    ViewportPosition, activation_target, compose_window_title, composed_row_for_line, config,
-    configured_font_size_logical_px, cursor_trail, error, font_features_differ,
+    Selection, SessionInfo, SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord,
+    TrailState, ViewportPosition, activation_target, compose_window_title, composed_row_for_line,
+    config, configured_font_size_logical_px, cursor_trail, font_features_differ,
     font_settings_differ, font_stack_inputs_differ, info, keymap_adapter, launch_args,
     live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
     reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events,
@@ -345,6 +345,7 @@ impl App {
         if !renderer.has_post_shader() {
             return None;
         }
+        let (width, height) = self.surface.as_ref()?.size();
         let grid = self.shadow.screen();
         let cursor = grid.cursor();
         // Same gate the renderer paints the cursor under.
@@ -354,8 +355,7 @@ impl App {
             && self.shadow.viewport() == 0
             && cursor.row < grid.rows()
             && cursor.col < grid.cols())
-        .then(|| renderer.cursor_rect_uv(grid, cursor.row, cursor.col));
-        let (width, height) = renderer.size();
+        .then(|| renderer.cursor_rect_uv(grid, cursor.row, cursor.col, (width, height)));
         let metrics = renderer.cell_metrics();
         let repaint = self.cursor_trail.update(
             now,
@@ -411,7 +411,9 @@ impl App {
         if !renderer.has_post_shader() {
             return;
         }
-        let (width, height) = renderer.size();
+        let Some((width, height)) = self.surface.as_ref().map(SurfaceTarget::size) else {
+            return;
+        };
         let to_uv = |p: PhysicalPosition<f64>| {
             [
                 (p.x / f64::from(width.max(1))) as f32,
@@ -576,10 +578,8 @@ impl App {
             renderer.set_theme(&Theme::from_config(&new_renderer_cfg.theme));
             // Rebuild only on a real change: rebuilding the chain would
             // recompile every stage for an unrelated font edit.
-            if post_stages_changed
-                && let Err(err) = renderer.set_post_stages(&new_renderer_cfg.post_stages)
-            {
-                error!(%err, "post-process stages refused");
+            if post_stages_changed {
+                renderer.set_post_stages(&new_renderer_cfg.post_stages);
             }
             if font_changed {
                 let logical = new_font_size.unwrap_or(DEFAULT_FONT_SIZE_LOGICAL_PX);

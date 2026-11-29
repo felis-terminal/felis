@@ -4,7 +4,6 @@
 use std::{
     num::NonZeroU32,
     path::PathBuf,
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -27,22 +26,21 @@ use felis_render_core::{
 };
 pub use felis_shaping::{AxisSetting, FaceSpec, installed_families};
 use felis_shaping::{CellMetrics, FontStack, ShapingError, StackDescription, StyleFaces};
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use thiserror::Error;
 use wgpu::{
     Adapter, Backends, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayoutDescriptor,
     BlendState, Buffer, Color, ColorTargetState, ColorWrites, CommandEncoder,
     CommandEncoderDescriptor, Device, DeviceDescriptor, FragmentState, FrontFace, Instance,
     InstanceDescriptor, LoadOp, MemoryHints, MultisampleState, Operations, PipelineLayout,
-    PipelineLayoutDescriptor, PolygonMode, PowerPreference, PresentMode, PrimitiveState,
-    PrimitiveTopology, Queue, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    PipelineLayoutDescriptor, PolygonMode, PowerPreference, PrimitiveState, PrimitiveTopology,
+    Queue, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
     RenderPipelineDescriptor, RequestAdapterOptions, ShaderModuleDescriptor, ShaderSource, StoreOp,
-    Surface, SurfaceConfiguration, TextureFormat, TextureUsages, TextureView,
-    TextureViewDescriptor, Trace, VertexBufferLayout, VertexState,
+    Surface, TextureFormat, TextureView, Trace, VertexBufferLayout, VertexState,
 };
 
 mod buffer_ring;
 mod capture;
+mod context;
 #[doc(hidden)]
 pub mod glyph_cache;
 #[doc(hidden)]
@@ -57,14 +55,19 @@ mod post_chain;
 pub mod probe;
 #[doc(hidden)]
 pub mod row_cache;
+mod target;
 mod texture_upload;
 mod warmup;
 
+pub use wgpu;
+
 pub use crate::capture::{FrameCapture, ReadFrameError};
+pub use crate::context::RenderContext;
 pub use crate::post::{
     CONTRACT_VERSION, MouseState, PostParam, PostShaderError, PostStageSource, PostUniforms,
     TRAIL_SHADER_SOURCE, TrailState, validate_post_shader,
 };
+pub use crate::target::{AlphaOutput, RenderTarget, SurfaceTarget, TextureTarget};
 pub use crate::warmup::Warmup;
 use crate::{
     buffer_ring::{GrowingInstanceBuffer, UniformRing, UploadMode},
@@ -79,6 +82,7 @@ use crate::{
     post::{AnimationRun, PostClock, PostFrame, StageInputs},
     post_chain::{PostChain, Refused},
     row_cache::{CellFrame, RowCache},
+    target::TargetSpec,
     texture_upload::TextureUploader,
 };
 
@@ -129,9 +133,62 @@ pub enum RendererError {
     NoFormat,
     #[error("font: {0}")]
     Font(#[from] ShapingError),
-    #[error("an offscreen renderer has no post-process stage")]
-    OffscreenPostShader,
 }
+
+#[derive(Debug, Error)]
+pub enum RenderError {
+    #[error(transparent)]
+    Surface(#[from] SurfaceError),
+    /// Stage uniforms read the host clock, so a frame read back for
+    /// conversion would depend on when it was rendered.
+    #[error("a readback target takes no post-process stage")]
+    ReadbackPostShader,
+}
+
+/// What [`Renderer::render`] reports besides success.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[must_use]
+pub struct RenderOutcome {
+    /// Cells painted blank because the glyph atlas was full. Rendering
+    /// is damage-driven, so nothing else will repaint them.
+    pub repaint: bool,
+}
+
+/// Where [`Renderer::new`] takes its font stack from.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "built once per renderer and consumed at once; boxing the stack would only cost the caller"
+)]
+pub enum FontSource<'a> {
+    Discover,
+    /// The stack the warmup discovered, when its font inputs match the
+    /// config; discovered anew otherwise.
+    Warm(&'a mut Warmup),
+    /// A stack the host already holds, shared with other renderers.
+    Stack(FontStack),
+}
+
+/// One frame's inputs to [`Renderer::render`].
+pub struct FrameInput<'a, I: ImageSource> {
+    pub screen: &'a ScreenBuffer,
+    pub dirty_images: &'a [ImageId],
+    /// Supplies pixels when a full atlas recycles and live images must
+    /// re-upload, so it covers every live image, not just the dirty ones.
+    pub images: &'a I,
+    /// Must be built at the renderer's [`Renderer::cell_metrics`].
+    pub layout: &'a ImageLayout,
+    pub viewport: u32,
+    pub viewport_max: u32,
+}
+
+// By hand: a derive would demand `I: Copy`, and `images` is a reference.
+impl<I: ImageSource> Clone for FrameInput<'_, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<I: ImageSource> Copy for FrameInput<'_, I> {}
 
 /// In the logical pixels `font.size_px` is defined in.
 pub const DEFAULT_FONT_SIZE_LOGICAL_PX: f32 = 14.0;
@@ -280,7 +337,6 @@ async fn request_device(adapter: &Adapter) -> Result<(Device, Queue), RendererEr
     reason = "independent switches (focus, blink phase, a pending repaint, one-shot log latches), not disjoint states of one machine"
 )]
 pub struct Renderer {
-    target: Target,
     device: Device,
     queue: Queue,
     format: TextureFormat,
@@ -305,10 +361,9 @@ pub struct Renderer {
     /// own chrome; read by the image builders, which run after it.
     chrome_rows: u16,
     content_origin_px: [f32; 2],
-    bg_pipeline: RenderPipeline,
-    fg_pipeline: RenderPipeline,
-    deco_pipeline: RenderPipeline,
-    image_pipeline: RenderPipeline,
+    layouts: PipelineLayouts,
+    pipelines: CellPipelines,
+    text_alpha_correction: bool,
     upload_mode: UploadMode,
     uploader: TextureUploader,
     viewport_bgl: wgpu::BindGroupLayout,
@@ -332,60 +387,14 @@ pub struct Renderer {
     image_scratch_under_text: Vec<ImgInstance>,
     image_scratch_above: Vec<ImgInstance>,
     post: Option<PostChain>,
+    /// Kept to rebuild the chain for a target of another format.
+    post_sources: Vec<PostStageSource>,
     post_clock: PostClock,
     /// Kept even with no stage, so a shader enabled by a live reload
     /// starts from the current state rather than the origin.
     trail_state: TrailState,
     mouse_state: MouseState,
     last_counts: Option<DrawCounts>,
-}
-
-enum Target {
-    Surface {
-        surface: Surface<'static>,
-        config: SurfaceConfiguration,
-    },
-    Offscreen(Offscreen),
-}
-
-/// The format [`Renderer::new_offscreen`] draws in: fixed, so a caller
-/// reading the pixels back need not negotiate one.
-const OFFSCREEN_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
-
-struct Offscreen {
-    texture: wgpu::Texture,
-    view: TextureView,
-    /// Built on the first [`Renderer::read_frame`] and dropped on resize.
-    staging: Option<Buffer>,
-    /// A fresh texture holds no frame, and reading it back would hand
-    /// the caller a blank image as if it had been drawn.
-    rendered: bool,
-}
-
-impl Offscreen {
-    fn new(device: &Device, width: u32, height: u32) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("felis offscreen target"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: OFFSCREEN_FORMAT,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&TextureViewDescriptor::default());
-        Self {
-            texture,
-            view,
-            staging: None,
-            rendered: false,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -396,17 +405,6 @@ struct DrawCounts {
     img_under_bg: u32,
     img_under_text: u32,
     img_above: u32,
-}
-
-struct Parts {
-    target: Target,
-    device: Device,
-    queue: Queue,
-    upload_mode: UploadMode,
-    format: TextureFormat,
-    width: u32,
-    height: u32,
-    bg_premultiplied: bool,
 }
 
 #[cfg(test)]
@@ -459,14 +457,6 @@ fn log_refused_stage(refused: &Refused<'_>) {
         err = %refused.error,
         "post-process stage refused; the chain runs without it",
     );
-}
-
-fn offscreen_config(mut cfg: RendererConfig) -> Result<RendererConfig, RendererError> {
-    if !cfg.post_stages.is_empty() {
-        return Err(RendererError::OffscreenPostShader);
-    }
-    cfg.theme.background_opacity = None;
-    Ok(cfg)
 }
 
 fn resolve_font_stack(
@@ -522,181 +512,32 @@ fn discover_fonts(
 }
 
 impl Renderer {
-    /// `(width, height)` is the initial framebuffer size in physical
-    /// pixels.
-    pub async fn new<T>(target: Arc<T>, width: u32, height: u32) -> Result<Self, RendererError>
-    where
-        T: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
-    {
-        Self::new_with_config(target, width, height, RendererConfig::default(), None).await
-    }
-
-    /// The result and its errors are those of a call with no `warmup`.
-    pub async fn new_with_config<T>(
-        target: Arc<T>,
-        width: u32,
-        height: u32,
-        cfg: RendererConfig,
-        mut warmup: Option<Warmup>,
-    ) -> Result<Self, RendererError>
-    where
-        T: HasWindowHandle + HasDisplayHandle + Send + Sync + 'static,
-    {
-        let (instance, warm_device) = match warmup.as_mut().and_then(Warmup::take_gpu) {
-            Some(gpu) => (gpu.instance, gpu.device),
-            None => (new_instance(), None),
-        };
-
-        let surface = instance
-            .create_surface(target)
-            .map_err(|e| RendererError::CreateSurface(e.to_string()))?;
-
-        // The warm adapter was picked without the surface. Picking with it
-        // only drops the adapters that cannot present to it and keeps the
-        // order, so a warm adapter that can present is the one that
-        // picking with the surface would have returned.
-        let (adapter, device, queue) = match warm_device {
-            Some((adapter, device, queue)) if adapter.is_surface_supported(&surface) => {
-                (adapter, device, queue)
-            }
-            warm => {
-                if warm.is_some() {
-                    tracing::debug!(
-                        "warm GPU adapter cannot present to this window; picking again"
-                    );
-                }
-                let adapter = request_adapter(&instance, Some(&surface)).await?;
-                let (device, queue) = request_device(&adapter).await?;
-                (adapter, device, queue)
-            }
-        };
-
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(TextureFormat::is_srgb)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or(RendererError::NoFormat)?;
-
-        let opacity = cfg
-            .theme
-            .background_opacity
-            .map_or(1.0, |a| a.clamp(0.0, 1.0));
-        let (alpha_mode, bg_premultiplied) = select_alpha_mode(&caps.alpha_modes, opacity);
-
-        let config = SurfaceConfiguration {
-            usage: TextureUsages::RENDER_ATTACHMENT,
-            format,
-            color_space: wgpu::SurfaceColorSpace::Auto,
-            width: width.max(1),
-            height: height.max(1),
-            present_mode: PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
-            alpha_mode,
-            view_formats: vec![],
-        };
-        surface.configure(&device, &config);
-
-        let upload_mode = UploadMode::for_adapter(&adapter);
-        let stack = resolve_font_stack(warmup.as_mut(), &cfg)?;
-        Ok(Self::build(
-            Parts {
-                target: Target::Surface { surface, config },
-                device,
-                queue,
-                upload_mode,
-                format,
-                width: width.max(1),
-                height: height.max(1),
-                bg_premultiplied,
-            },
-            &cfg,
-            stack,
-        ))
-    }
-
-    /// Draws into a texture of its own instead of a window, for
-    /// [`Self::read_frame`]. `theme.background_opacity` is ignored, so the
-    /// target holds straight RGB. A post-process shader is refused: its
-    /// uniforms read the host clock, and the trail shader paints the
-    /// whole frame unless its caller drives [`TrailState`].
-    pub async fn new_offscreen(
-        width: u32,
-        height: u32,
-        cfg: RendererConfig,
-        mut warmup: Option<Warmup>,
+    /// Pipelines are built for `format`, the format of the target the
+    /// renderer will mostly draw into; a target of another format
+    /// rebuilds them on its first render.
+    pub fn new(
+        ctx: &RenderContext,
+        cfg: &RendererConfig,
+        fonts: FontSource<'_>,
+        format: TextureFormat,
     ) -> Result<Self, RendererError> {
-        let cfg = offscreen_config(cfg)?;
-        let (instance, warm_device) = match warmup.as_mut().and_then(Warmup::take_gpu) {
-            Some(gpu) => (gpu.instance, gpu.device),
-            None => (new_instance(), None),
+        let stack = match fonts {
+            FontSource::Stack(stack) => stack,
+            FontSource::Warm(warmup) => resolve_font_stack(Some(warmup), cfg)?,
+            FontSource::Discover => resolve_font_stack(None, cfg)?,
         };
-        let (adapter, device, queue) = if let Some(warm) = warm_device {
-            warm
-        } else {
-            let adapter = request_adapter(&instance, None).await?;
-            let (device, queue) = request_device(&adapter).await?;
-            (adapter, device, queue)
-        };
-        let upload_mode = UploadMode::for_adapter(&adapter);
-        let stack = resolve_font_stack(warmup.as_mut(), &cfg)?;
-        Ok(Self::build_offscreen(
-            device,
-            queue,
-            upload_mode,
-            width,
-            height,
-            &cfg,
-            stack,
-        ))
+        Ok(Self::build(ctx, format, cfg, stack))
     }
 
-    fn build_offscreen(
-        device: Device,
-        queue: Queue,
-        upload_mode: UploadMode,
-        width: u32,
-        height: u32,
+    fn build(
+        ctx: &RenderContext,
+        format: TextureFormat,
         cfg: &RendererConfig,
         stack: FontStack,
     ) -> Self {
-        let (width, height) = (width.max(1), height.max(1));
-        Self::build(
-            Parts {
-                target: Target::Offscreen(Offscreen::new(&device, width, height)),
-                device,
-                queue,
-                upload_mode,
-                format: OFFSCREEN_FORMAT,
-                width,
-                height,
-                bg_premultiplied: false,
-            },
-            cfg,
-            stack,
-        )
-    }
-
-    fn build(parts: Parts, cfg: &RendererConfig, stack: FontStack) -> Self {
-        let Parts {
-            target,
-            device,
-            queue,
-            upload_mode,
-            format,
-            width,
-            height,
-            bg_premultiplied,
-        } = parts;
+        let (device, queue, upload_mode) = (ctx.device.clone(), ctx.queue.clone(), ctx.upload_mode);
+        let (width, height) = (1, 1);
         let adapter_max_2d = device.limits().max_texture_dimension_2d;
-
-        // Records only; recovery runs through the `Lost` / `Outdated`
-        // surface-error path in `render`.
-        device.set_device_lost_callback(|reason, message| {
-            tracing::error!(?reason, message, "wgpu device lost");
-        });
 
         let viewport_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: Some("felis viewport bgl"),
@@ -716,81 +557,8 @@ impl Renderer {
         viewport.write(&device, &queue, bytemuck::bytes_of(&initial_viewport));
         viewport.prepare_bind_group(|buf| viewport_bind_group(&device, &viewport_bgl, buf));
 
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("felis shader"),
-            source: ShaderSource::Wgsl(pipeline::SHADER_SOURCE.into()),
-        });
-        let bg_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("felis bg pipeline layout"),
-            bind_group_layouts: &[Some(&viewport_bgl)],
-            immediate_size: 0,
-        });
-        let fg_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("felis fg pipeline layout"),
-            bind_group_layouts: &[Some(&viewport_bgl), Some(&glyph_bgl)],
-            immediate_size: 0,
-        });
-        let linear_correction = [(
-            "linear_correction",
-            f64::from(u8::from(cfg.text_alpha_correction && format.is_srgb())),
-        )];
-        let bg_pipeline = build_pipeline(
-            &device,
-            &module,
-            format,
-            PipelineSpec {
-                layout: &bg_layout,
-                vs_entry: "bg_vs",
-                fs_entry: "bg_fs",
-                buffer_layout: bg_instance_layout(),
-                blend: None,
-                constants: &[],
-            },
-        );
-        let fg_pipeline = build_pipeline(
-            &device,
-            &module,
-            format,
-            PipelineSpec {
-                layout: &fg_layout,
-                vs_entry: "fg_vs",
-                fs_entry: "fg_fs",
-                buffer_layout: fg_instance_layout(),
-                blend: Some(BlendState::ALPHA_BLENDING),
-                constants: &linear_correction,
-            },
-        );
-        let deco_pipeline = build_pipeline(
-            &device,
-            &module,
-            format,
-            PipelineSpec {
-                layout: &bg_layout,
-                vs_entry: "deco_vs",
-                fs_entry: "deco_fs",
-                buffer_layout: decoration_instance_layout(),
-                blend: Some(BlendState::ALPHA_BLENDING),
-                constants: &linear_correction,
-            },
-        );
-        let image_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("felis image pipeline layout"),
-            bind_group_layouts: &[Some(&viewport_bgl), Some(&atlas_bgl)],
-            immediate_size: 0,
-        });
-        let image_pipeline = build_pipeline(
-            &device,
-            &module,
-            format,
-            PipelineSpec {
-                layout: &image_layout,
-                vs_entry: "image_vs",
-                fs_entry: "image_fs",
-                buffer_layout: img_instance_layout(),
-                blend: Some(BlendState::ALPHA_BLENDING),
-                constants: &[],
-            },
-        );
+        let layouts = PipelineLayouts::new(&device, &viewport_bgl, &glyph_bgl, &atlas_bgl);
+        let pipelines = CellPipelines::new(&device, &layouts, format, cfg.text_alpha_correction);
 
         let glyph_side = atlas_side(GLYPH_ATLAS_SIDE, adapter_max_2d);
         let image_side = atlas_side(MAX_ATLAS_SIDE, adapter_max_2d);
@@ -839,11 +607,10 @@ impl Renderer {
             &mut log_refused_stage,
         );
 
-        let theme = ThemeState::new(&Theme::from_config(&cfg.theme), bg_premultiplied);
+        let theme = ThemeState::new(&Theme::from_config(&cfg.theme), false);
 
         let cells = RowCache::new(device.limits().max_buffer_size);
         Self {
-            target,
             device,
             queue,
             format,
@@ -863,10 +630,9 @@ impl Renderer {
             link_preview: None,
             chrome_rows: 0,
             content_origin_px: [0.0, 0.0],
-            bg_pipeline,
-            fg_pipeline,
-            deco_pipeline,
-            image_pipeline,
+            layouts,
+            pipelines,
+            text_alpha_correction: cfg.text_alpha_correction,
             upload_mode,
             uploader,
             viewport_bgl,
@@ -899,6 +665,7 @@ impl Renderer {
             image_scratch_under_text: Vec::new(),
             image_scratch_above: Vec::new(),
             post,
+            post_sources: cfg.post_stages.clone(),
             post_clock: PostClock::new(Instant::now()),
             trail_state: TrailState::default(),
             mouse_state: MouseState::default(),
@@ -911,45 +678,53 @@ impl Renderer {
         self.glyphs.cell_metrics()
     }
 
-    /// Zero dimensions clamp to 1; wgpu refuses zero-extent surfaces.
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.width = width.max(1);
-        self.height = height.max(1);
-        match &mut self.target {
-            Target::Surface { surface, config } => {
-                config.width = self.width;
-                config.height = self.height;
-                surface.configure(&self.device, config);
-            }
-            Target::Offscreen(offscreen) => {
-                *offscreen = Offscreen::new(&self.device, self.width, self.height);
-            }
-        }
-        if let Some(post) = self.post.as_mut() {
-            post.resize(&self.device, self.width, self.height);
-        }
-    }
-
     /// Rebuilds the whole chain. A stage that fails validation is logged
     /// and dropped while the rest still run, so the chain is the stages
     /// that loaded, in order.
-    pub fn set_post_stages(&mut self, stages: &[PostStageSource]) -> Result<(), PostShaderError> {
-        if stages.is_empty() {
-            self.post = None;
-            return Ok(());
+    pub fn set_post_stages(&mut self, stages: &[PostStageSource]) {
+        self.post_sources = stages.to_vec();
+        self.rebuild_post_chain();
+    }
+
+    fn rebuild_post_chain(&mut self) {
+        self.post = if self.post_sources.is_empty() {
+            None
+        } else {
+            PostChain::new(
+                &self.device,
+                self.format,
+                self.upload_mode,
+                (self.width, self.height),
+                &self.post_sources,
+                &mut log_refused_stage,
+            )
+        };
+    }
+
+    /// Follows the target: a format change rebuilds the pipelines and the
+    /// post chain, a size change resizes the chain, and an alpha change
+    /// re-resolves the theme, whose default background reaches cell
+    /// instances, not just the clear color.
+    fn adopt(&mut self, spec: TargetSpec) {
+        if spec.format != self.format {
+            self.format = spec.format;
+            self.pipelines = CellPipelines::new(
+                &self.device,
+                &self.layouts,
+                spec.format,
+                self.text_alpha_correction,
+            );
+            (self.width, self.height) = spec.size;
+            self.rebuild_post_chain();
+        } else if spec.size != (self.width, self.height) {
+            (self.width, self.height) = spec.size;
+            if let Some(post) = self.post.as_mut() {
+                post.resize(&self.device, self.width, self.height);
+            }
         }
-        if matches!(self.target, Target::Offscreen(_)) {
-            return Err(PostShaderError::Offscreen);
+        if self.theme.set_output(spec.premultiply, spec.opaque) {
+            self.cells.invalidate();
         }
-        self.post = PostChain::new(
-            &self.device,
-            self.format,
-            self.upload_mode,
-            (self.width, self.height),
-            stages,
-            &mut log_refused_stage,
-        );
-        Ok(())
     }
 
     /// (Re)starts the animation of the stage at `stage` in the slice
@@ -992,8 +767,16 @@ impl Renderer {
     /// Cursor rectangle in UV space (origin top-left), the same rectangle
     /// the cell pass paints for `style`, so a bar or underline cursor
     /// trails its own thin shape.
+    /// `target_size` is the size of the target the next frame renders
+    /// into, which a resize changes before that frame adopts it.
     #[must_use]
-    pub fn cursor_rect_uv(&self, screen: &ScreenBuffer, row: u16, col: u16) -> [f32; 4] {
+    pub fn cursor_rect_uv(
+        &self,
+        screen: &ScreenBuffer,
+        row: u16,
+        col: u16,
+        target_size: (u32, u32),
+    ) -> [f32; 4] {
         let [x, y, w, h] = cursor_rect_px(
             self.glyphs.cell_metrics(),
             self.content_origin_px,
@@ -1001,16 +784,8 @@ impl Renderer {
             screen.char_span(row, col),
             screen.cursor_style(),
         );
-        let (vw, vh) = (self.width as f32, self.height as f32);
+        let (vw, vh) = (target_size.0.max(1) as f32, target_size.1.max(1) as f32);
         [x / vw, y / vh, w / vw, h / vh]
-    }
-
-    /// After `SurfaceError::Lost` / `Outdated`, so the next redraw
-    /// acquires a fresh swapchain texture. A no-op offscreen.
-    pub fn reconfigure_surface(&self) {
-        if let Target::Surface { surface, config } = &self.target {
-            surface.configure(&self.device, config);
-        }
     }
 
     pub fn apply_theme_override(&mut self, channel: ThemeChannel, rgb: Option<(u8, u8, u8)>) {
@@ -1150,20 +925,30 @@ impl Renderer {
         self.link_preview = overlay;
     }
 
-    /// Submits one frame following `docs/reference/protocols/kitty-graphics.md` "Z-ordering".
-    ///
-    /// The cursor is composited into cell layers so opaque `z >= 0` images cover it.
-    /// `images` supplies pixels when a full atlas recycles and live images must re-upload.
-    /// `layout` must be built at this renderer's [`Self::cell_metrics`].
-    pub fn render(
+    /// Prepares, encodes, submits and (on a surface) presents one frame,
+    /// layered per `docs/reference/protocols/kitty-graphics.md`
+    /// "Z-ordering". A frame that fails to present has still consumed the
+    /// screen's damage; its repaint request is reported by the next frame
+    /// that succeeds.
+    pub fn render<'t, I: ImageSource>(
         &mut self,
-        screen: &ScreenBuffer,
-        dirty_images: &[ImageId],
-        images: &impl ImageSource,
-        layout: &ImageLayout,
-        viewport: u32,
-        viewport_max: u32,
-    ) -> Result<(), SurfaceError> {
+        target: impl Into<RenderTarget<'t>>,
+        input: FrameInput<'_, I>,
+    ) -> Result<RenderOutcome, RenderError> {
+        let mut target = target.into();
+        let spec = target.spec();
+        if spec.readback && !self.post_sources.is_empty() {
+            return Err(RenderError::ReadbackPostShader);
+        }
+        self.adopt(spec);
+        let FrameInput {
+            screen,
+            dirty_images,
+            images,
+            layout,
+            viewport,
+            viewport_max,
+        } = input;
         self.populate_glyphs(screen);
         // After the grid walk, not at the `set_*_overlay` call: a walk
         // that filled the atlas recycles the whole sheet, dropping slots
@@ -1193,27 +978,9 @@ impl Renderer {
         let counts = self.upload_frame_buffers(screen, metrics);
         self.last_counts = Some(counts);
 
-        let (frame, view) = match &self.target {
-            Target::Surface { surface, .. } => {
-                let frame = match surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(t)
-                    | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-                    wgpu::CurrentSurfaceTexture::Timeout
-                    | wgpu::CurrentSurfaceTexture::Occluded => {
-                        return Err(SurfaceError::Timeout);
-                    }
-                    wgpu::CurrentSurfaceTexture::Outdated => return Err(SurfaceError::Outdated),
-                    wgpu::CurrentSurfaceTexture::Lost => return Err(SurfaceError::Lost),
-                    wgpu::CurrentSurfaceTexture::Validation => {
-                        return Err(SurfaceError::Other("validation".to_owned()));
-                    }
-                };
-                let view = frame.texture.create_view(&TextureViewDescriptor::default());
-                (Some(frame), view)
-            }
-            Target::Offscreen(offscreen) => (None, offscreen.view.clone()),
-        };
-        let cell_target = self.post.as_ref().map_or(&view, PostChain::cell_target);
+        let acquired = target.acquire()?;
+        let view = acquired.view();
+        let cell_target = self.post.as_ref().map_or(view, PostChain::cell_target);
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
@@ -1221,15 +988,13 @@ impl Renderer {
             });
         self.uploader.encode(&self.device, &mut encoder);
         self.encode_cell_pass(&mut encoder, cell_target, &counts);
-        self.encode_post_pass(&mut encoder, &view, screen, metrics, viewport);
+        self.encode_post_pass(&mut encoder, view, screen, metrics, viewport);
         let submission = self.queue.submit(std::iter::once(encoder.finish()));
         self.mark_instances_submitted(&submission);
-        match (&mut self.target, frame) {
-            (_, Some(frame)) => self.queue.present(frame),
-            (Target::Offscreen(offscreen), None) => offscreen.rendered = true,
-            (Target::Surface { .. }, None) => {}
-        }
-        Ok(())
+        target.finish(acquired, &self.queue);
+        Ok(RenderOutcome {
+            repaint: std::mem::replace(&mut self.glyph_repaint_pending, false),
+        })
     }
 
     /// Retries once if a mid-walk reset dropped slots handed out earlier.
@@ -1290,13 +1055,6 @@ impl Renderer {
             self.glyphs
                 .populate_chars([BAR_ELLIPSIS], &mut self.uploader);
         }
-    }
-
-    /// Clears on read. Rendering is damage-driven, so without a repaint
-    /// request the blanks would sit until something else dirtied those
-    /// rows.
-    pub const fn take_glyph_repaint_request(&mut self) -> bool {
-        std::mem::replace(&mut self.glyph_repaint_pending, false)
     }
 
     /// Uploads only images a draw shows, and restores them when a full
@@ -1598,13 +1356,13 @@ impl Renderer {
             self.images.bind_group(),
             counts.img_under_bg > 0,
         ) {
-            pass.set_pipeline(&self.image_pipeline);
+            pass.set_pipeline(&self.pipelines.image);
             pass.set_bind_group(1, bg, &[]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.img_under_bg);
         }
         if let (Some(buf), true) = (self.bg_buffer.buffer(), counts.bg > 0) {
-            pass.set_pipeline(&self.bg_pipeline);
+            pass.set_pipeline(&self.pipelines.bg);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.bg);
         }
@@ -1615,13 +1373,13 @@ impl Renderer {
             self.images.bind_group(),
             counts.img_under_text > 0,
         ) {
-            pass.set_pipeline(&self.image_pipeline);
+            pass.set_pipeline(&self.pipelines.image);
             pass.set_bind_group(1, bg, &[]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.img_under_text);
         }
         if let (Some(buf), true) = (self.fg_buffer.buffer(), counts.fg > 0) {
-            pass.set_pipeline(&self.fg_pipeline);
+            pass.set_pipeline(&self.pipelines.fg);
             pass.set_bind_group(1, self.glyphs.bind_group(), &[]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.fg);
@@ -1629,7 +1387,7 @@ impl Renderer {
         // After the glyphs, so a strikethrough sits over the ink and an
         // underline crosses descenders.
         if let (Some(buf), true) = (self.deco_buffer.buffer(), counts.deco > 0) {
-            pass.set_pipeline(&self.deco_pipeline);
+            pass.set_pipeline(&self.pipelines.deco);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.deco);
         }
@@ -1638,7 +1396,7 @@ impl Renderer {
             self.images.bind_group(),
             counts.img_above > 0,
         ) {
-            pass.set_pipeline(&self.image_pipeline);
+            pass.set_pipeline(&self.pipelines.image);
             pass.set_bind_group(1, bg, &[]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..4, 0..counts.img_above);
@@ -1689,11 +1447,6 @@ impl Renderer {
                 },
             );
         }
-    }
-
-    #[must_use]
-    pub const fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
     }
 }
 
@@ -1780,6 +1533,132 @@ fn select_alpha_mode(
             "no transparent composite-alpha mode; rendering opaque despite opacity < 1.0"
         );
         (opaque_default, false)
+    }
+}
+
+struct PipelineLayouts {
+    module: wgpu::ShaderModule,
+    bg: PipelineLayout,
+    fg: PipelineLayout,
+    image: PipelineLayout,
+}
+
+impl PipelineLayouts {
+    fn new(
+        device: &Device,
+        viewport_bgl: &wgpu::BindGroupLayout,
+        glyph_bgl: &wgpu::BindGroupLayout,
+        atlas_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let module = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("felis shader"),
+            source: ShaderSource::Wgsl(pipeline::SHADER_SOURCE.into()),
+        });
+        let bg = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("felis bg pipeline layout"),
+            bind_group_layouts: &[Some(viewport_bgl)],
+            immediate_size: 0,
+        });
+        let fg = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("felis fg pipeline layout"),
+            bind_group_layouts: &[Some(viewport_bgl), Some(glyph_bgl)],
+            immediate_size: 0,
+        });
+        let image = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("felis image pipeline layout"),
+            bind_group_layouts: &[Some(viewport_bgl), Some(atlas_bgl)],
+            immediate_size: 0,
+        });
+        Self {
+            module,
+            bg,
+            fg,
+            image,
+        }
+    }
+}
+
+struct CellPipelines {
+    bg: RenderPipeline,
+    fg: RenderPipeline,
+    deco: RenderPipeline,
+    image: RenderPipeline,
+}
+
+impl CellPipelines {
+    fn new(
+        device: &Device,
+        layouts: &PipelineLayouts,
+        format: TextureFormat,
+        text_alpha_correction: bool,
+    ) -> Self {
+        let module = &layouts.module;
+        let linear_correction = [(
+            "linear_correction",
+            f64::from(u8::from(text_alpha_correction && format.is_srgb())),
+        )];
+        let spec = |layout, vs_entry, fs_entry, buffer_layout, blend, constants| PipelineSpec {
+            layout,
+            vs_entry,
+            fs_entry,
+            buffer_layout,
+            blend,
+            constants,
+        };
+        Self {
+            bg: build_pipeline(
+                device,
+                module,
+                format,
+                spec(
+                    &layouts.bg,
+                    "bg_vs",
+                    "bg_fs",
+                    bg_instance_layout(),
+                    None,
+                    &[],
+                ),
+            ),
+            fg: build_pipeline(
+                device,
+                module,
+                format,
+                spec(
+                    &layouts.fg,
+                    "fg_vs",
+                    "fg_fs",
+                    fg_instance_layout(),
+                    Some(BlendState::ALPHA_BLENDING),
+                    &linear_correction,
+                ),
+            ),
+            deco: build_pipeline(
+                device,
+                module,
+                format,
+                spec(
+                    &layouts.bg,
+                    "deco_vs",
+                    "deco_fs",
+                    decoration_instance_layout(),
+                    Some(BlendState::ALPHA_BLENDING),
+                    &linear_correction,
+                ),
+            ),
+            image: build_pipeline(
+                device,
+                module,
+                format,
+                spec(
+                    &layouts.image,
+                    "image_vs",
+                    "image_fs",
+                    img_instance_layout(),
+                    Some(BlendState::ALPHA_BLENDING),
+                    &[],
+                ),
+            ),
+        }
     }
 }
 
@@ -1990,7 +1869,93 @@ mod tests {
         test_gpu::noop_instance(None)
     }
 
-    fn offscreen_on(instance: &Instance, width: u32, height: u32, cfg: RendererConfig) -> Renderer {
+    /// A renderer with the readback target it draws into, standing in
+    /// for both where a test reads pixels back.
+    struct Offscreen {
+        renderer: Renderer,
+        target: TextureTarget,
+    }
+
+    impl std::ops::Deref for Offscreen {
+        type Target = Renderer;
+        fn deref(&self) -> &Renderer {
+            &self.renderer
+        }
+    }
+
+    impl std::ops::DerefMut for Offscreen {
+        fn deref_mut(&mut self) -> &mut Renderer {
+            &mut self.renderer
+        }
+    }
+
+    impl Offscreen {
+        fn render(
+            &mut self,
+            screen: &ScreenBuffer,
+            dirty_images: &[ImageId],
+            images: &impl ImageSource,
+            layout: &ImageLayout,
+            viewport: u32,
+            viewport_max: u32,
+        ) -> Result<(), RenderError> {
+            self.renderer
+                .render(
+                    &mut self.target,
+                    FrameInput {
+                        screen,
+                        dirty_images,
+                        images,
+                        layout,
+                        viewport,
+                        viewport_max,
+                    },
+                )
+                .map(|_| ())
+        }
+
+        fn read_frame(&mut self, out: &mut Vec<u8>) -> Result<(), ReadFrameError> {
+            self.target.read_frame(out)
+        }
+
+        fn resize(&mut self, width: u32, height: u32) {
+            self.target.resize(width, height);
+        }
+
+        fn size(&self) -> (u32, u32) {
+            self.target.size()
+        }
+    }
+
+    fn test_context(instance: &Instance, mode: Option<UploadMode>) -> RenderContext {
+        warmup::block_on(async {
+            let mut ctx = RenderContext::request(instance, None)
+                .await
+                .expect("device");
+            if let Some(mode) = mode {
+                ctx.upload_mode = mode;
+            }
+            ctx
+        })
+    }
+
+    fn test_renderer(ctx: &RenderContext, cfg: &RendererConfig, format: TextureFormat) -> Renderer {
+        let font = felis_shaping::Font::load_test_font();
+        Renderer::new(
+            ctx,
+            cfg,
+            FontSource::Stack(FontStack::new(std::sync::Arc::new(font))),
+            format,
+        )
+        .expect("renderer")
+    }
+
+    fn offscreen_on(
+        instance: &Instance,
+        width: u32,
+        height: u32,
+        cfg: &RendererConfig,
+    ) -> Offscreen {
         offscreen_in_mode(instance, None, width, height, cfg)
     }
 
@@ -2001,48 +1966,68 @@ mod tests {
         mode: Option<UploadMode>,
         width: u32,
         height: u32,
-        cfg: RendererConfig,
-    ) -> Renderer {
-        let font = felis_shaping::Font::load_test_font();
-        let cfg = offscreen_config(cfg).expect("no post shader configured");
-        warmup::block_on(async {
-            let adapter = request_adapter(instance, None).await.expect("adapter");
-            let (device, queue) = request_device(&adapter).await.expect("device");
-            Renderer::build_offscreen(
-                device,
-                queue,
-                mode.unwrap_or_else(|| UploadMode::for_adapter(&adapter)),
-                width,
-                height,
-                &cfg,
-                FontStack::new(Arc::new(font)),
-            )
-        })
+        cfg: &RendererConfig,
+    ) -> Offscreen {
+        let ctx = test_context(instance, mode);
+        let target = TextureTarget::new_readback(&ctx, width, height);
+        Offscreen {
+            renderer: test_renderer(&ctx, cfg, TextureFormat::Rgba8UnormSrgb),
+            target,
+        }
     }
 
     /// Cursor hidden, so every pixel is the background.
-    fn render_blank(renderer: &mut Renderer, rows: u16, cols: u16) {
+    fn render_blank(renderer: &mut Offscreen, rows: u16, cols: u16) {
         let mut grid = felis_grid::Grid::new(rows, cols);
         felis_vt::Parser::new().advance(&mut grid, b"\x1b[?25l");
         renderer
             .render(grid.screen(), &[], &NoImages, &ImageLayout::new(), 0, 0)
-            .expect("an offscreen render has no surface to lose");
+            .expect("a texture target has no surface to lose");
     }
 
+    #[cfg(not(windows))]
     #[test]
-    fn new_offscreen_refuses_a_configured_post_shader() {
+    fn a_readback_target_refuses_a_renderer_with_a_post_stage() {
+        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
+        renderer.set_post_stages(&[trail_stage()]);
+        let grid = felis_grid::Grid::new(1, 1);
+        assert!(matches!(
+            renderer.render(grid.screen(), &[], &NoImages, &ImageLayout::new(), 0, 0),
+            Err(RenderError::ReadbackPostShader)
+        ));
+        renderer.set_post_stages(&[]);
+        assert!(!renderer.has_post_shader());
+        render_blank(&mut renderer, 1, 1);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_interactive_texture_target_runs_post_stages() {
+        let ctx = test_context(&noop_instance(), None);
         let cfg = RendererConfig {
             post_stages: vec![trail_stage()],
             ..RendererConfig::default()
         };
-        let result = warmup::block_on(Renderer::new_offscreen(8, 8, cfg, None));
-        assert!(matches!(result, Err(RendererError::OffscreenPostShader)));
+        let mut renderer = test_renderer(&ctx, &cfg, TextureFormat::Rgba8UnormSrgb);
+        assert!(renderer.has_post_shader());
+        let mut target = TextureTarget::new(&ctx, 8, 8, AlphaOutput::Premultiplied);
+        let grid = felis_grid::Grid::new(1, 1);
+        let input = FrameInput {
+            screen: grid.screen(),
+            dirty_images: &[],
+            images: &NoImages,
+            layout: &ImageLayout::new(),
+            viewport: 0,
+            viewport_max: 0,
+        };
+        let outcome = renderer.render(&mut target, input).expect("rendered");
+        assert!(!outcome.repaint);
     }
 
     #[cfg(not(windows))]
     #[test]
     fn read_frame_refuses_a_target_nothing_was_rendered_into() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, RendererConfig::default());
+        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
         let mut out = vec![0xAA; 3];
         assert!(matches!(
             renderer.read_frame(&mut out),
@@ -2053,14 +2038,13 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn set_post_stages_refuses_an_offscreen_target() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, RendererConfig::default());
+    fn an_interactive_texture_target_has_no_read_frame() {
+        let ctx = test_context(&noop_instance(), None);
+        let mut target = TextureTarget::new(&ctx, 8, 8, AlphaOutput::Opaque);
         assert!(matches!(
-            renderer.set_post_stages(&[trail_stage()]),
-            Err(PostShaderError::Offscreen)
+            target.read_frame(&mut Vec::new()),
+            Err(ReadFrameError::NotReadback)
         ));
-        assert!(!renderer.has_post_shader());
-        assert!(renderer.set_post_stages(&[]).is_ok());
     }
 
     fn trail_stage() -> PostStageSource {
@@ -2070,7 +2054,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn set_cell_scale_resizes_the_cell_around_the_font_cell_and_back() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, RendererConfig::default());
+        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
         let base = renderer.cell_metrics();
         let scaled = renderer.set_cell_scale([2.0, 1.5]);
         assert_eq!(scaled, base.with_cell_scale([2.0, 1.5]));
@@ -2081,14 +2065,14 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn start_post_animation_without_a_chain_reports_no_run() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, RendererConfig::default());
+        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
         assert!(!renderer.start_post_animation(0, Instant::now(), Duration::from_millis(300)));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn only_a_focus_edge_restamps_the_focus_change_time() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, RendererConfig::default());
+        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
         let stamp = |r: &Renderer| {
             let mut clock = r.post_clock;
             clock.tick(Instant::now()).focus_change_time_s
@@ -2107,7 +2091,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn read_frame_returns_unpadded_rows_at_the_current_size() {
-        let mut renderer = offscreen_on(&noop_instance(), 37, 5, RendererConfig::default());
+        let mut renderer = offscreen_on(&noop_instance(), 37, 5, &RendererConfig::default());
         let mut out = vec![0xAA; 3];
         render_blank(&mut renderer, 1, 2);
         renderer.read_frame(&mut out).expect("readback");
@@ -2136,7 +2120,7 @@ mod tests {
             ..wgpu::Limits::default()
         };
         let instance = test_gpu::noop_instance(Some(limits));
-        let mut renderer = offscreen_on(&instance, 37, 300, RendererConfig::default());
+        let mut renderer = offscreen_on(&instance, 37, 300, &RendererConfig::default());
         render_blank(&mut renderer, 1, 2);
         let mut out = Vec::new();
         renderer.read_frame(&mut out).expect("readback in strips");
@@ -2165,7 +2149,7 @@ mod tests {
             },
             ..RendererConfig::default()
         };
-        let mut renderer = offscreen_on(&new_instance(), 40, 20, cfg);
+        let mut renderer = offscreen_on(&new_instance(), 40, 20, &cfg);
         let mut out = Vec::new();
         render_blank(&mut renderer, 1, 1);
         renderer.read_frame(&mut out).expect("readback");
@@ -2186,6 +2170,52 @@ mod tests {
             .expect("readback after resize");
         assert_eq!(out.len(), 24 * 30 * 4);
         assert_every_pixel(&out, [0xCC, 0x11, 0x44, 0xFF]);
+    }
+
+    /// A renderer built for another format rebuilds its pipelines on the
+    /// first frame into the readback target, and a frame drawn
+    /// premultiplied in between must not leave premultiplied rows behind.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
+    fn a_renderer_follows_the_format_and_alpha_of_each_target() {
+        let cfg = RendererConfig {
+            theme: ThemeConfig {
+                bg: Some("#336699".to_owned()),
+                background_opacity: Some(0.25),
+                ..ThemeConfig::default()
+            },
+            ..RendererConfig::default()
+        };
+        let ctx = test_context(&new_instance(), None);
+        let mut offscreen = Offscreen {
+            renderer: test_renderer(&ctx, &cfg, TextureFormat::Bgra8UnormSrgb),
+            target: TextureTarget::new_readback(&ctx, 16, 8),
+        };
+        let mut out = Vec::new();
+        render_blank(&mut offscreen, 1, 1);
+        offscreen.read_frame(&mut out).expect("readback");
+        assert_every_pixel(&out, [0x33, 0x66, 0x99, 0xFF]);
+
+        let mut premultiplied = TextureTarget::new(&ctx, 16, 8, AlphaOutput::Premultiplied);
+        let grid = felis_grid::Grid::new(1, 1);
+        let _ = offscreen
+            .renderer
+            .render(
+                &mut premultiplied,
+                FrameInput {
+                    screen: grid.screen(),
+                    dirty_images: &[],
+                    images: &NoImages,
+                    layout: &ImageLayout::new(),
+                    viewport: 0,
+                    viewport_max: 0,
+                },
+            )
+            .expect("rendered");
+        render_blank(&mut offscreen, 1, 1);
+        offscreen.read_frame(&mut out).expect("readback");
+        assert_every_pixel(&out, [0x33, 0x66, 0x99, 0xFF]);
     }
 
     struct OneImage {
@@ -2224,7 +2254,7 @@ mod tests {
     #[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
     fn a_placeholder_image_draws_without_a_band_between_cell_rows() {
         use felis_protocol::kitty_graphics::placeholder::{PLACEHOLDER, Rank, diacritic_for};
-        let mut renderer = offscreen_on(&new_instance(), 8, 8, RendererConfig::default());
+        let mut renderer = offscreen_on(&new_instance(), 8, 8, &RendererConfig::default());
         let cells = 10u16;
         let image = OneImage {
             id: ImageId(1),
@@ -2305,7 +2335,7 @@ mod tests {
             },
             ..RendererConfig::default()
         };
-        let mut renderer = offscreen_on(&new_instance(), 8, 8, cfg);
+        let mut renderer = offscreen_on(&new_instance(), 8, 8, &cfg);
         let m = renderer.cell_metrics();
         let (w, h) = (2 * m.width, 2 * m.height);
         renderer.resize(w, h);
@@ -2353,7 +2383,7 @@ mod tests {
                 text_alpha_correction: correction,
                 ..RendererConfig::default()
             };
-            let mut renderer = offscreen_on(&new_instance(), 8, 8, cfg);
+            let mut renderer = offscreen_on(&new_instance(), 8, 8, &cfg);
             let m = renderer.cell_metrics();
             renderer.resize(4 * m.width, m.height);
             let mut grid = felis_grid::Grid::new(1, 4);
@@ -2437,7 +2467,7 @@ mod tests {
     }
 
     /// The pixel at the middle of the image placed at the grid origin.
-    fn image_center(renderer: &mut Renderer, frame_width: u32) -> [u8; 4] {
+    fn image_center(renderer: &mut Offscreen, frame_width: u32) -> [u8; 4] {
         let mut out = Vec::new();
         renderer.read_frame(&mut out).expect("readback");
         let mid = RGB_SIDE / 2;
@@ -2454,7 +2484,7 @@ mod tests {
         for mode in [None, Some(UploadMode::Staged)] {
             let (cols, rows) = (8u16, 4u16);
             let mut renderer =
-                offscreen_in_mode(&new_instance(), mode, 8, 8, RendererConfig::default());
+                offscreen_in_mode(&new_instance(), mode, 8, 8, &RendererConfig::default());
             let m = renderer.cell_metrics();
             let width = u32::from(cols) * m.width;
             renderer.resize(width, u32::from(rows) * m.height);
@@ -2565,7 +2595,7 @@ mod tests {
         }
     }
 
-    fn pixel_at(renderer: &mut Renderer, frame_width: u32, x: u32, y: u32) -> [u8; 4] {
+    fn pixel_at(renderer: &mut Offscreen, frame_width: u32, x: u32, y: u32) -> [u8; 4] {
         let mut out = Vec::new();
         renderer.read_frame(&mut out).expect("readback");
         let i = ((y * frame_width + x) * 4) as usize;
@@ -2582,7 +2612,7 @@ mod tests {
             for mode in [None, Some(UploadMode::Staged)] {
                 let (cols, rows) = (8u16, 4u16);
                 let mut renderer =
-                    offscreen_in_mode(&new_instance(), mode, 8, 8, RendererConfig::default());
+                    offscreen_in_mode(&new_instance(), mode, 8, 8, &RendererConfig::default());
                 let m = renderer.cell_metrics();
                 let width = u32::from(cols) * m.width;
                 renderer.resize(width, u32::from(rows) * m.height);
@@ -2591,7 +2621,7 @@ mod tests {
                 let mut image = Repainted::new(format);
                 let mut layout = ImageLayout::new();
                 let cell = (m.width as f32, m.height as f32);
-                let mut draw = |renderer: &mut Renderer, image: &Repainted| {
+                let mut draw = |renderer: &mut Offscreen, image: &Repainted| {
                     layout.rebuild(grid.screen(), image, &[placed_at_origin(1)], &[], cell, 0);
                     renderer
                         .render(grid.screen(), &[ImageId(1)], image, &layout, 0, 0)
@@ -2626,7 +2656,7 @@ mod tests {
         for mode in [None, Some(UploadMode::Staged)] {
             let (cols, rows) = (8u16, 4u16);
             let mut renderer =
-                offscreen_in_mode(&new_instance(), mode, 8, 8, RendererConfig::default());
+                offscreen_in_mode(&new_instance(), mode, 8, 8, &RendererConfig::default());
             let m = renderer.cell_metrics();
             let width = u32::from(cols) * m.width;
             renderer.resize(width, u32::from(rows) * m.height);

@@ -44,6 +44,17 @@ impl UploadMode {
         }
     }
 
+    /// A host-built device need not enable what the adapter offers, and
+    /// creating a mappable vertex buffer without the feature fails.
+    pub(crate) fn for_device(adapter: &Adapter, device: &Device) -> Self {
+        let mode = Self::for_adapter(adapter);
+        if device.features().contains(mode.required_features()) {
+            mode
+        } else {
+            Self::Staged
+        }
+    }
+
     pub(crate) const fn required_features(self) -> Features {
         match self {
             Self::Staged => Features::empty(),

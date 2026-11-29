@@ -222,6 +222,7 @@ pub struct ThemeState {
     palette: Box<[Option<[u8; 3]>; 256]>,
     reverse_video: bool,
     premultiply: bool,
+    opaque: bool,
     resolved: ResolvedTheme,
 }
 
@@ -236,8 +237,23 @@ impl ThemeState {
             palette: Box::new([None; 256]),
             reverse_video: false,
             premultiply,
+            opaque: false,
             resolved: resolve_for_surface(theme, premultiply),
         }
+    }
+
+    /// Retargets the resolved default background: `opaque` forces its
+    /// alpha to 1 whatever the configured opacity, `premultiply` is as in
+    /// [`Self::new`]. `false` when nothing changed, so a caller caching
+    /// colors resolved from [`Self::resolved`] knows whether to drop them.
+    pub fn set_output(&mut self, premultiply: bool, opaque: bool) -> bool {
+        if (self.premultiply, self.opaque) == (premultiply, opaque) {
+            return false;
+        }
+        self.premultiply = premultiply;
+        self.opaque = opaque;
+        self.refresh();
+        true
     }
 
     /// A config reload: runtime overrides stay in force over the new base.
@@ -294,10 +310,11 @@ impl ThemeState {
     }
 
     fn refresh(&mut self) {
-        self.resolved = resolve_for_surface(
-            &effective_theme(&self.base, &self.channels, &self.palette),
-            self.premultiply,
-        );
+        let mut theme = effective_theme(&self.base, &self.channels, &self.palette);
+        if self.opaque {
+            theme.bg[3] = 1.0;
+        }
+        self.resolved = resolve_for_surface(&theme, self.premultiply);
     }
 }
 
@@ -1192,6 +1209,31 @@ mod tests {
         let want = srgb_to_linear_rgba([0x00, 0xCD, 0x00], 0.8);
         assert!(approx(state.resolved().bg, want));
         assert!(approx(state.clear_rgba(), want));
+    }
+
+    #[test]
+    fn an_opaque_output_resolves_the_translucent_bg_at_full_alpha() {
+        let mut state = translucent_state();
+        assert!(state.set_output(false, true));
+        assert_eq!(state.resolved().bg[3], 1.0);
+        assert_eq!(state.clear_rgba()[3], 1.0);
+        assert!(!state.set_output(false, true), "same output: no change");
+        assert!(state.set_output(false, false));
+        assert!(approx(state.clear_rgba(), translucent_state().clear_rgba()));
+    }
+
+    #[test]
+    fn a_premultiplied_output_matches_a_state_built_premultiplied() {
+        let theme = Theme {
+            bg: srgb_to_linear_rgba(DEFAULT_BG_SRGB, 0.8),
+            ..Theme::default()
+        };
+        let mut state = ThemeState::new(&theme, false);
+        state.apply_channel_override(ThemeChannel::Background, Some((0x00, 0xCD, 0x00)));
+        assert!(state.set_output(true, false));
+        let mut built = ThemeState::new(&theme, true);
+        built.apply_channel_override(ThemeChannel::Background, Some((0x00, 0xCD, 0x00)));
+        assert!(approx(state.resolved().bg, built.resolved().bg));
     }
 
     #[test]

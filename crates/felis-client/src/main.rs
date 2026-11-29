@@ -62,8 +62,9 @@ use felis_render_core::{
     palette::{Theme, ThemeConfig},
 };
 use felis_render_wgpu::{
-    AxisSetting, DEFAULT_FONT_SIZE_LOGICAL_PX, FaceSpec, MouseState, PostParam, PostStageSource,
-    Renderer, RendererConfig, SurfaceError, TRAIL_SHADER_SOURCE, TrailState, Warmup,
+    AxisSetting, DEFAULT_FONT_SIZE_LOGICAL_PX, FaceSpec, FontSource, FrameInput, MouseState,
+    PostParam, PostStageSource, RenderError, Renderer, RendererConfig, SurfaceError, SurfaceTarget,
+    TRAIL_SHADER_SOURCE, TrailState, Warmup,
 };
 use tracing::{debug, error, info, warn};
 use winit::{
@@ -1220,6 +1221,7 @@ struct App {
     /// test sets only this one.
     window: Option<Arc<dyn WindowHost>>,
     renderer: Option<Renderer>,
+    surface: Option<SurfaceTarget>,
     /// Taken by the first `resumed`.
     warmup: Option<Warmup>,
     /// Taken by the first `resumed`.
@@ -1451,6 +1453,7 @@ impl App {
             reconnector: link.reconnector,
             window: None,
             renderer: None,
+            surface: None,
             warmup: startup.warmup,
             startup_token: startup.startup_token,
             renderer_cfg: startup.renderer_cfg,

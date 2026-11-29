@@ -60,8 +60,6 @@ pub enum PostShaderError {
     Param(String),
     #[error("device rejected the stage: {0}")]
     Device(String),
-    #[error("an offscreen renderer has no post-process stage")]
-    Offscreen,
 }
 
 /// CPU-side mirror of the WGSL `FelisPostUniforms` struct. Field order
