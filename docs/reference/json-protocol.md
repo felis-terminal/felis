@@ -135,10 +135,11 @@ when the session ends before its mark.
 ## Relay
 
 `felis-client-core::relay` (the `native` and `json` features) serves this protocol for one embedder against one daemon.
-`Relay::connect` dials the daemon's carrier; `Relay::request` answers one request, and `Relay::open` opens one stream,
-which yields its items and `lag` messages and then its terminal, repeated on every later read. The embedder picks the
-ids, runs the `Ledger`, and owns the transport, the handshake and any host routing. Each request and stream rides one
-daemon connection:
+`Relay::connect` dials the daemon's carrier and, given `RelayConfig::local_spawn`, starts a local daemon on a cold
+socket as a window launch does ([cli.md](cli.md#auto-spawning) "Auto-spawning"); `Relay::request` answers one request,
+and `Relay::open` opens one stream, which yields its items and `lag` messages and then its terminal, repeated on every
+later read. The embedder picks the ids, runs the `Ledger`, and owns the transport, the handshake and any host routing.
+Each request and stream rides one daemon connection:
 
 | Operation                                                    | Daemon connection                                                    |
 | ------------------------------------------------------------ | -------------------------------------------------------------------- |

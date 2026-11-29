@@ -34,6 +34,7 @@ use crate::json::{
     ImageJson, InputJson, Item, ObserverKindJson, OpResult, Open, Request, SendStepJson,
     ServerMessage, SessionId, SessionRef, SessionRow, TagResult, observer_kinds, session_id_hex,
 };
+use crate::spawn::{DaemonCommand, SpawnConnectError, connect_or_spawn_daemon};
 
 /// Attach items read ahead of a consumer: the daemon's subscriber
 /// cap, not this, bounds what a consumer that stops reading costs.
@@ -75,6 +76,9 @@ pub struct RelayConfig {
     pub carrier: Carrier,
     /// Whether a dial over SSH may start the remote daemon.
     pub remote_spawn: RemoteSpawn,
+    /// What [`Relay::connect`] starts when a local carrier's socket is
+    /// cold; `None` only dials.
+    pub local_spawn: Option<DaemonCommand>,
     pub theme: Theme,
 }
 
@@ -101,17 +105,22 @@ impl std::fmt::Debug for Relay {
 }
 
 impl Relay {
-    /// Dials the shared unattached `Ops` connection.
+    /// Dials the shared unattached `Ops` connection, starting a local
+    /// daemon first when [`RelayConfig::local_spawn`] names one.
     ///
     /// # Errors
-    /// The dial's or the handshake's.
-    pub async fn connect(config: RelayConfig) -> Result<Self, ConnectError> {
+    /// The spawn's, the dial's or the handshake's.
+    pub async fn connect(config: RelayConfig) -> Result<Self, SpawnConnectError> {
+        let conn = match (config.carrier.local_socket(), &config.local_spawn) {
+            (Some(socket), Some(daemon)) => {
+                connect_or_spawn_daemon(&socket, Offer::ops(), daemon).await?
+            }
+            _ => connect_carrier(config.carrier.clone(), Offer::ops(), config.remote_spawn).await?,
+        };
         // An item bound would lag a capture an embedder drains slower
         // than the daemon's burst while it is still well inside the
         // byte budget.
-        let ops = connect_carrier(config.carrier.clone(), Offer::ops(), config.remote_spawn)
-            .await?
-            .into_correlated(usize::MAX)?;
+        let ops = conn.into_correlated(usize::MAX)?;
         Ok(Self {
             host: Arc::new(Host { config, ops }),
         })
