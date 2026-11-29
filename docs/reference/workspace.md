@@ -96,13 +96,13 @@ extraction = `felis-protocol`, `felis-vt`, `felis-grid`, `felis-transport`, `fel
 `felis-protocol` is the cross-language public surface; a non-native client implements against it (and substitutes its
 own transport / renderer). felis core ships no bridge crates for the reuse paths below.
 
-| Client kind                       | Crates reused                                                                                  | Bridge required                                                                             |
-| --------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Native Rust GPU (this repo)       | all client-side crates                                                                         | none                                                                                        |
-| Software-rendered native          | `felis-protocol`, `felis-transport`, `felis-client-core`, `felis-shaping`, `felis-render-core` | pixel composer drawing the `felis-render-core` display list in place of `felis-render-wgpu` |
-| Browser tab                       | `felis-client-core` + `felis-grid` compiled to wasm                                            | a WebSocket relay speaking the JSON protocol over native `felis-client-core` connections    |
-| Editor without a protobuf runtime | none: codec generated from `felis.proto` by a `protoc-gen-*` of its own                        | none; attaches over the Unix socket and speaks the daemon wire                              |
-| Host-terminal TUI                 | `felis-client-core` + `felis-grid` (`ansi` for the re-encode)                                  | none; attaches over the Unix socket and repaints the host terminal                          |
+| Client kind                       | Crates reused                                                           | Bridge required                                                                             |
+| --------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Native Rust GPU (this repo)       | all client-side crates                                                  | none                                                                                        |
+| Software-rendered native          | `felis-client-core`, `felis-shaping`, `felis-render-core`               | pixel composer drawing the `felis-render-core` display list in place of `felis-render-wgpu` |
+| Browser tab                       | `felis-client-core` compiled to wasm                                    | a WebSocket relay speaking the JSON protocol over native `felis-client-core` connections    |
+| Editor without a protobuf runtime | none: codec generated from `felis.proto` by a `protoc-gen-*` of its own | none; attaches over the Unix socket and speaks the daemon wire                              |
+| Host-terminal TUI                 | `felis-client-core` (its `grid` re-exports the ANSI re-encoder)         | none; attaches over the Unix socket and repaints the host terminal                          |
 
 Two mechanisms carry that column. A language with a protobuf runtime generates its codec from `felis.proto` and speaks
 the daemon wire directly, which is the only encoding the socket has ([ipc.md](ipc.md)), and a language without one does
