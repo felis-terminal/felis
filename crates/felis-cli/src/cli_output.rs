@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::builder::TypedValueParser as _;
 pub(crate) use felis_client_core::json::{ListResult, SessionObject, SessionRef, TagResult};
+use felis_client_core::protocol::SHORT_SESSION_PREFIX_MIN;
+use felis_client_core::protocol::SessionHex;
+use felis_client_core::protocol::{AttachFailure, CreateFailure, RefusalReason, StreamErrorReason};
 use felis_client_core::{Closed, ConnectError};
-use felis_protocol::SessionHex;
-use felis_protocol::messages::{AttachFailure, CreateFailure, RefusalReason, StreamErrorReason};
-use felis_protocol::session_prefix::SHORT_SESSION_PREFIX_MIN;
 use serde::{Deserialize, Serialize};
 
 /// Versions the CLI output contract, never the daemon wire: a wire
@@ -1018,7 +1018,7 @@ pub(crate) struct NotificationObject {
 impl NotificationObject {
     pub(crate) fn new(
         session_id: u128,
-        notification: &felis_protocol::messages::Notification,
+        notification: &felis_client_core::protocol::Notification,
         notify_id: Option<&str>,
         session_title: Option<&str>,
         cwd: Option<&str>,
@@ -1093,8 +1093,8 @@ pub(crate) enum EventObject {
 
 impl EventObject {
     /// `None` for the stream's own acknowledgement and lag markers.
-    pub(crate) fn from_msg(msg: felis_protocol::messages::NotifyToClientMsg) -> Option<Self> {
-        use felis_protocol::messages::{ExitStatus, NotifyToClientMsg as N};
+    pub(crate) fn from_msg(msg: felis_client_core::protocol::NotifyToClientMsg) -> Option<Self> {
+        use felis_client_core::protocol::{ExitStatus, NotifyToClientMsg as N};
         let hex = |id: u128| EventSessionId(SessionHex(id).to_string());
         Some(match msg {
             N::Event {
@@ -1266,7 +1266,7 @@ mod tests {
     /// exhaustive match in `from_connect_error` is what keeps a new one
     /// from taking that answer by default.
     fn connect_errors() -> Vec<(&'static str, ConnectError)> {
-        use felis_protocol::messages::AttachRefusal;
+        use felis_client_core::protocol::AttachRefusal;
 
         vec![
             (
@@ -1453,8 +1453,8 @@ mod tests {
         assert_eq!(tokens.len(), listed);
     }
 
-    fn session(idle_seconds: Option<u64>) -> felis_protocol::messages::SessionInfo {
-        felis_protocol::messages::SessionInfo {
+    fn session(idle_seconds: Option<u64>) -> felis_client_core::protocol::SessionInfo {
+        felis_client_core::protocol::SessionInfo {
             idle_seconds,
             ..crate::test_support::session_info(0xCAFE)
         }

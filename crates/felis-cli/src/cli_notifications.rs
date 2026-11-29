@@ -5,7 +5,8 @@
 
 use anyhow::Result;
 use clap::Subcommand;
-use felis_protocol::messages::{ConnToClientMsg, NotifyToClientMsg, ObserverKind};
+use felis_client_core::protocol::{NotifyToClientMsg, ObserverKind};
+use felis_protocol::messages::ConnToClientMsg;
 use felis_transport::{Delivery, Incoming};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -53,7 +54,7 @@ pub(crate) enum NotificationOp {
 /// optimizes for scanning a live tail.
 fn notification_line(
     session_id: u128,
-    notification: &felis_protocol::messages::Notification,
+    notification: &felis_client_core::protocol::Notification,
 ) -> String {
     let title = notification.title.as_deref().unwrap_or("").trim();
     let body = notification.body.trim();
@@ -337,7 +338,7 @@ impl Watch {
 
 #[cfg(test)]
 mod tests {
-    use felis_protocol::messages::{Notification, Urgency};
+    use felis_client_core::protocol::{Notification, Urgency};
 
     use super::*;
 

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::Subcommand;
-use felis_client_core::{Carrier, ConnectError, Connection, DaemonStatus, Reconnector};
-use felis_protocol::messages::{
+use felis_client_core::protocol::{
     Limit, ReportScope, ResourceKind, ResourceReport, ResourceUnit, StopMode, StopOutcome,
     SubjectKind, UpgradeOutcome, UpgradeRefusal,
 };
+use felis_client_core::{Carrier, ConnectError, Connection, DaemonStatus, Reconnector};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::cli_output::{

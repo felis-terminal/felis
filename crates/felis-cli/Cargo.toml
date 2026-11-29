@@ -18,7 +18,6 @@ schema = ["dep:schemars", "felis-protocol/schema", "felis-client-core/schema"]
 
 [dependencies]
 felis-protocol = { workspace = true }
-felis-grid = { workspace = true }
 felis-transport = { workspace = true }
 felis-client-core = { workspace = true, features = ["json"] }
 tokio = { workspace = true }

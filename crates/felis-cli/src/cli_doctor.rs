@@ -18,7 +18,7 @@ use felis_client_core::{
     dial_bounded,
 };
 
-use felis_protocol::BuildIdentity;
+use felis_client_core::protocol::BuildIdentity;
 use felis_transport::preface::{PROBE_DEADLINE, ProbeOutcome, connect_error_is_absent, probe};
 
 use crate::cli_output::{
@@ -1230,8 +1230,9 @@ mod endpoint_tests {
 
     use super::*;
     use crate::test_support::private_dir;
+    use felis_client_core::protocol::RefusalReason;
     use felis_client_core::{Carrier, Offer};
-    use felis_protocol::messages::{ConnToClientMsg, RefusalReason};
+    use felis_protocol::messages::ConnToClientMsg;
     use felis_protocol::preface::{DaemonPreface, PROTOCOL_MAJOR, PROTOCOL_MINOR};
     use felis_transport::local::{Endpoint, Listener, ServerStream, server_split};
     use felis_transport::{

@@ -5,7 +5,7 @@
 //! picking on its own dial, and the `RequestId` guarding a stray reply.
 
 use felis_client_core::action::SwitchDirection;
-use felis_protocol::messages::RequestId;
+use felis_client_core::protocol::RequestId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Fetch {

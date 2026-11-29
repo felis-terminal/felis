@@ -1,14 +1,11 @@
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
+use felis_client_core::protocol::{InputMsg, SendOutcome, SendRefusal, SendStep as WireStep};
+use felis_client_core::protocol::{RetargetCarrier, RetargetLanding, RetargetTarget, SessionInfo};
 use felis_client_core::{Connection, Reconnector};
-use felis_protocol::messages::{
-    MAX_PASTE_BYTES, RetargetCarrier, RetargetLanding, RetargetTarget, SessionInfo,
-};
-use felis_protocol::{
-    codec,
-    messages::{InputMsg, SendOutcome, SendRefusal, SendStep as WireStep},
-};
+use felis_protocol::codec;
+use felis_protocol::messages::MAX_PASTE_BYTES;
 
 use super::{
     SessionOp,
@@ -308,8 +305,8 @@ async fn send_against(
     steps: &[SendStep],
     refuse: impl FnOnce(&[WireStep]) -> Option<SendOutcome> + Send + 'static,
 ) -> (i32, Vec<InputMsg>) {
+    use felis_client_core::protocol::{OpsToClientMsg, OpsToDaemonMsg};
     use felis_protocol::MessageKind;
-    use felis_protocol::messages::{OpsToClientMsg, OpsToDaemonMsg};
     use felis_transport::{FrameReader, FrameWriter};
 
     let (client_side, daemon_side) = tokio::io::duplex(64 * 1024);
@@ -413,7 +410,7 @@ async fn a_daemon_closing_mid_send_exits_two() {
 /// byte leaves, the prefix lookup included.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_visible_search_on_a_minor_zero_daemon_exits_two_unsent() {
-    use felis_protocol::messages::{SearchOptions, SearchSource};
+    use felis_client_core::protocol::{SearchOptions, SearchSource};
     use felis_transport::{FrameReader, FrameWriter};
     use tokio::io::AsyncReadExt as _;
 
@@ -602,7 +599,7 @@ async fn key_enter_rides_its_own_structured_frame_after_the_payload() {
 /// itself.
 #[test]
 fn a_chord_becomes_the_key_event_a_keystroke_would() {
-    use felis_protocol::messages::{Key, KeyEventKind, KeyLocation, NamedKey};
+    use felis_client_core::protocol::{Key, KeyEventKind, KeyLocation, NamedKey};
 
     let event =
         |spell: &str| chord_key_event(&spell.parse::<felis_client_core::Chord>().expect("chord"));
@@ -627,7 +624,7 @@ fn a_chord_becomes_the_key_event_a_keystroke_would() {
 /// delivers that keystroke as `A` with `A` composed.
 #[test]
 fn a_shifted_letter_chord_sends_the_uppercase_letter() {
-    use felis_protocol::messages::Key;
+    use felis_client_core::protocol::Key;
 
     let event =
         |spell: &str| chord_key_event(&spell.parse::<felis_client_core::Chord>().expect("chord"));
@@ -689,7 +686,7 @@ fn key_and_mouse_steps_keep_their_command_line_order() {
 /// unplaced 1-based cells the daemon encodes against the live modes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mouse_steps_follow_the_paste_in_order_with_the_keys() {
-    use felis_protocol::messages::{InputMods, MouseAction, MouseButton, MouseEvent};
+    use felis_client_core::protocol::{InputMods, MouseAction, MouseButton, MouseEvent};
 
     let steps = send_steps(&["--key", "escape", "--mouse", "click:12,4"]);
     let (code, frames) = send_against(b"x", false, &steps, |_| None).await;

@@ -7,10 +7,10 @@ use std::path::Path;
 
 use anyhow::Result;
 use felis_client_core::local_socket::{SocketSource, resolve_local_socket_source};
+use felis_client_core::protocol::RefusalReason;
 use felis_client_core::{
     Carrier, CarrierConnection, ConnectError, Offer, Reconnector, RemoteSpawn, connect_carrier,
 };
-use felis_protocol::messages::RefusalReason;
 
 use crate::cli_output::{ErrorKind, Reporter};
 

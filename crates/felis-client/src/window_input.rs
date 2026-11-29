@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
+use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation, MouseButton};
 use felis_client_core::{Modifiers, NamedKey};
-use felis_protocol::messages::{Key, KeyEvent, KeyEventKind, KeyLocation, MouseButton};
 use winit::dpi::PhysicalPosition;
 
 pub(crate) enum WindowInput {

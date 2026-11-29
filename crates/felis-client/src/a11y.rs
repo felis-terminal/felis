@@ -12,8 +12,8 @@ use accesskit::{
     TreeUpdate,
 };
 use felis_client_core::a11y_text::{RUN_CAP, RowText};
+use felis_client_core::grid::ScreenBuffer;
 use felis_client_core::selection::{GridPos, Selection, SelectionMode};
-use felis_grid::ScreenBuffer;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 use winit::window::Window;

@@ -5,8 +5,8 @@
 use std::ffi::OsString;
 use std::process::Command;
 
+use felis_client_core::protocol::BuildIdentity;
 use felis_client_core::{ConnectError, Reconnector, RemoteSpawn};
-use felis_protocol::BuildIdentity;
 use serde::Serialize;
 
 use crate::cli_output::{PointFormat, Reporter, stdoutln};

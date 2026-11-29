@@ -66,8 +66,8 @@ pub fn pointer_icon(shadow: &ShadowScreen, activation_armed: bool) -> CursorIcon
 /// Avoids allocating and re-parsing URIs on palette, title, or other messages that cannot
 /// alter cells, hyperlinks, or pointer shape.
 #[must_use]
-pub const fn grid_msg_moves_hover_target(msg: &felis_protocol::messages::GridMsg) -> bool {
-    use felis_protocol::messages::GridMsg as M;
+pub const fn grid_msg_moves_hover_target(msg: &felis_client_core::protocol::GridMsg) -> bool {
+    use felis_client_core::protocol::GridMsg as M;
     matches!(
         msg,
         M::RowDelta { .. }
@@ -299,7 +299,7 @@ mod tests {
     use std::num::NonZeroU16;
 
     use felis_client_core::ActivationRejection;
-    use felis_protocol::{RowPayload, messages::GridMsg};
+    use felis_client_core::protocol::{GridMsg, RowPayload};
 
     use super::*;
 
@@ -316,15 +316,15 @@ mod tests {
 
     /// How the daemon ships a plain row: unpadded, no OSC 66 band, clear
     /// wrap bit.
-    fn packed_row(cells: &[felis_grid::Cell]) -> Vec<u8> {
-        felis_grid::encode_row(
-            felis_grid::RowEncode {
+    fn packed_row(cells: &[felis_client_core::grid::Cell]) -> Vec<u8> {
+        felis_client_core::grid::encode_row(
+            felis_client_core::grid::RowEncode {
                 cells,
                 pad_to: cells.len(),
                 sized_cells: &[],
                 soft_wrap_continued: false,
             },
-            &felis_grid::StyleTable::new(),
+            &felis_client_core::grid::StyleTable::new(),
         )
         .unwrap()
     }
@@ -348,7 +348,9 @@ mod tests {
                 uri: uri.to_owned(),
             })
             .unwrap();
-        let mut cells: Vec<_> = (0..5).map(|_| felis_grid::Cell::default()).collect();
+        let mut cells: Vec<_> = (0..5)
+            .map(|_| felis_client_core::grid::Cell::default())
+            .collect();
         cells[0].link = NonZeroU16::new(1);
         let body = packed_row(&cells);
         shadow
@@ -509,7 +511,7 @@ mod tests {
 
     #[test]
     fn only_messages_that_can_move_a_cell_or_the_link_table_recompute_the_hover() {
-        use felis_protocol::messages::{PaletteAction, ThemeAction, ThemeChannel};
+        use felis_client_core::protocol::{PaletteAction, ThemeAction, ThemeChannel};
 
         assert!(grid_msg_moves_hover_target(&GridMsg::RowDelta {
             rows: Vec::new()
@@ -559,7 +561,7 @@ mod tests {
         let mut shadow = ShadowScreen::new(1, 5);
         let body = packed_row(
             &(0..5)
-                .map(|_| felis_grid::Cell::default())
+                .map(|_| felis_client_core::grid::Cell::default())
                 .collect::<Vec<_>>(),
         );
         shadow
@@ -582,7 +584,9 @@ mod tests {
     #[test]
     fn a_row_naming_an_unknown_link_id_never_reaches_a_cell() {
         let mut shadow = ShadowScreen::new(1, 5);
-        let mut cells: Vec<_> = (0..5).map(|_| felis_grid::Cell::default()).collect();
+        let mut cells: Vec<_> = (0..5)
+            .map(|_| felis_client_core::grid::Cell::default())
+            .collect();
         cells[0].link = NonZeroU16::new(99);
         let body = packed_row(&cells);
         shadow

@@ -1,11 +1,11 @@
 //! The winit `ApplicationHandler` implementation for `App`.
 
+use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
 };
-use felis_protocol::messages::{AttentionSource, SourceRect};
 
 use super::{
     ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, DragState,
@@ -604,13 +604,13 @@ impl App {
                     // retrying an unavailable backend is up to it.
                     let to_clipboard = write
                         .selection
-                        .contains(felis_grid::ClipboardSelection::CLIPBOARD);
+                        .contains(felis_client_core::protocol::ClipboardSelection::CLIPBOARD);
                     if to_clipboard && let Err(err) = self.clipboard.write(&write.data) {
                         warn!(?err, selection = ?write.selection, "clipboard write");
                     }
                     if write
                         .selection
-                        .contains(felis_grid::ClipboardSelection::PRIMARY)
+                        .contains(felis_client_core::protocol::ClipboardSelection::PRIMARY)
                         && let Err(err) = self.clipboard.write_primary_program(&write.data)
                     {
                         warn!(?err, selection = ?write.selection, "primary clipboard write");
@@ -747,8 +747,8 @@ impl App {
                     msg,
                     ImageMsg::Chunk { .. }
                         | ImageMsg::Header {
-                            target: felis_protocol::messages::ImageTarget::Frame { .. }
-                                | felis_protocol::messages::ImageTarget::Region { .. },
+                            target: felis_client_core::protocol::ImageTarget::Frame { .. }
+                                | felis_client_core::protocol::ImageTarget::Region { .. },
                             ..
                         }
                 );
@@ -757,7 +757,7 @@ impl App {
                 match &msg {
                     ImageMsg::Header {
                         id,
-                        target: felis_protocol::messages::ImageTarget::New { width, height, .. },
+                        target: felis_client_core::protocol::ImageTarget::New { width, height, .. },
                     } => {
                         info!(image_id = id.0, width, height, "image header");
                     }
@@ -1452,8 +1452,8 @@ mod drop_tests {
 #[cfg(test)]
 mod paint_gate_tests {
     use super::may_paint_grid;
+    use felis_client_core::protocol::{AttentionSource, GridMsg, ScrollDirection};
     use felis_client_core::pull::PullScheduler;
-    use felis_protocol::messages::{AttentionSource, GridMsg, ScrollDirection};
 
     fn painted(pull: &PullScheduler) -> bool {
         may_paint_grid(true, false, pull.cycle_open())
@@ -1528,8 +1528,8 @@ mod paint_gate_tests {
 #[cfg(test)]
 mod image_source_tests {
     use super::ShadowImages;
+    use felis_client_core::protocol::{ImageFormat, ImageMsg, ImageTarget};
     use felis_client_core::{ImageId, ImageShadow};
-    use felis_protocol::messages::{ImageFormat, ImageMsg, ImageTarget};
     use felis_render_core::ImageSource as _;
 
     fn header(id: u32) -> ImageMsg {
@@ -1582,8 +1582,8 @@ mod partial_upload_tests {
     use std::collections::{HashMap, HashSet};
     use std::num::NonZeroU32;
 
+    use felis_client_core::protocol::{ImageFormat, ImageMsg, ImageTarget, SourceRect};
     use felis_client_core::{ImageId, ImageShadow};
-    use felis_protocol::messages::{ImageFormat, ImageMsg, ImageTarget, SourceRect};
     use felis_render_core::{
         ImageData, ImageSource,
         image_upload::{ImageUpload, ResidentImages, rect_rows},

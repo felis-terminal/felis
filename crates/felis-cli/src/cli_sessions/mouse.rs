@@ -4,7 +4,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use felis_protocol::messages::{InputMods, MouseAction, MouseButton, MouseEvent};
+use felis_client_core::protocol::{InputMods, MouseAction, MouseButton, MouseEvent};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Gesture {

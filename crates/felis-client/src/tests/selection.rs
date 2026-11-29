@@ -1,4 +1,4 @@
-use felis_protocol::messages::MouseProtocol;
+use felis_client_core::protocol::MouseProtocol;
 
 use super::*;
 
@@ -97,7 +97,7 @@ fn viewport_state_at_bottom_keeps_selection() {
 fn unrelated_grid_messages_never_request_a_selection_clear() {
     assert!(!viewport_message_enters_scrollback(
         &GridMsg::Attention {
-            source: felis_protocol::messages::AttentionSource::Bell,
+            source: felis_client_core::protocol::AttentionSource::Bell,
         },
         LIVE,
     ));
@@ -106,7 +106,7 @@ fn unrelated_grid_messages_never_request_a_selection_clear() {
             row: 0,
             col: 0,
             visible: true,
-            style: felis_protocol::messages::CursorStyle::default(),
+            style: felis_client_core::protocol::CursorStyle::default(),
             blink: true,
         },
         LIVE,

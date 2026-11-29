@@ -2,7 +2,7 @@ use super::*;
 
 fn session(rows: u16, cols: u16) -> SessionInfo {
     SessionInfo {
-        dims: felis_protocol::messages::GridDims {
+        dims: felis_client_core::protocol::GridDims {
             rows,
             cols,
             pixel_w: 0,
@@ -74,11 +74,11 @@ fn format_session_line_shows_foreground_program_bracketed() {
 fn format_session_line_appends_notification_status() {
     // Body wins over title.
     let s = SessionInfo {
-        last_notification: Some(felis_protocol::messages::SessionNotification {
-            notification: felis_protocol::messages::Notification {
+        last_notification: Some(felis_client_core::protocol::SessionNotification {
+            notification: felis_client_core::protocol::Notification {
                 title: Some("claude".into()),
                 body: "task complete".into(),
-                urgency: felis_protocol::messages::Urgency::Normal,
+                urgency: felis_client_core::protocol::Urgency::Normal,
             },
             age_seconds: 5,
         }),

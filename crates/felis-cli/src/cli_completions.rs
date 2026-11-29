@@ -4,7 +4,7 @@
 
 use clap::CommandFactory;
 use clap_complete::{Shell, generate};
-use felis_protocol::SessionHex;
+use felis_client_core::protocol::SessionHex;
 
 use crate::Cli;
 use crate::cli_output::{stdout, stdoutln};
@@ -77,7 +77,7 @@ pub(crate) fn run_complete_sessions(
 /// characters are stripped: a `\n` breaks fish's `\t`-delimited
 /// candidate parser, and a tab merges with the id column.
 #[must_use]
-pub(crate) fn format_completion_line(s: &felis_protocol::messages::SessionInfo) -> String {
+pub(crate) fn format_completion_line(s: &felis_client_core::protocol::SessionInfo) -> String {
     let title = s
         .title
         .as_deref()
@@ -406,7 +406,7 @@ _felis_complete_retarget_target_sessions() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use felis_protocol::messages::SessionInfo;
+    use felis_client_core::protocol::SessionInfo;
 
     fn s(id: u128, title: Option<&str>, cwd: Option<&str>) -> SessionInfo {
         SessionInfo {

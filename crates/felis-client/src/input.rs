@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
+use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation};
 use felis_client_core::{Modifiers, NamedKey};
-use felis_protocol::messages::{Key, KeyEvent, KeyEventKind, KeyLocation};
 use winit::event::{ElementState, KeyEvent as WinitKeyEvent};
 use winit::keyboard::{
     Key as WinitKey, KeyCode, KeyLocation as WinitKeyLocation, NamedKey as WinitNamedKey,

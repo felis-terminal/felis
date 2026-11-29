@@ -1295,7 +1295,6 @@ dependencies = [
  "directories",
  "felis-client-core",
  "felis-daemon",
- "felis-grid",
  "felis-protocol",
  "felis-pty",
  "felis-transport",

@@ -30,7 +30,7 @@ fn announcing_app(runtime: &tokio::runtime::Runtime) -> AppHarness {
 fn command_output(text: &str) -> GridMsg {
     GridMsg::CommandOutput {
         text: text.to_owned(),
-        omitted: felis_protocol::messages::OmittedOutput::None,
+        omitted: felis_client_core::protocol::OmittedOutput::None,
     }
 }
 
