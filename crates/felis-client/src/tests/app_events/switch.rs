@@ -105,7 +105,7 @@ fn a_switch_landing_detaches_the_departing_connection() {
 
     let _far = land_switch(&runtime, &mut harness, 0xb);
 
-    let detach = OutgoingFrame::ordered(&SessionToDaemonMsg::Detach)
+    let detach = felis_client_core::OutgoingFrame::ordered(&SessionToDaemonMsg::Detach)
         .expect("encodes")
         .frame()
         .clone();

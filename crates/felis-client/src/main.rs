@@ -30,7 +30,6 @@ use felis_client_core::{
     doctor::{ClipboardProbe, FontsProbe, GpuProbe, PROBE_VERSION, ProbeReport},
     font_families::{FAMILIES_PROBE_VERSION, FamiliesOutcome, FamiliesProbe, Family, Style},
     launch_args,
-    outgoing::OutgoingFrame,
     pipe::StagedRegion,
     pull, reconnector_for_target, redraw,
     roster::{RingKey, pick_switch_target},
@@ -57,7 +56,6 @@ use felis_client_core::protocol::{
     PushMsg, RegionToClientMsg, RegionToDaemonMsg, RetargetTarget, SearchToClientMsg,
     SearchToDaemonMsg, SessionHex, SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
 };
-use felis_protocol::codec;
 use felis_render_core::{
     ImageData, ImageSource,
     overlay::{PreeditOverlay, SearchHitSpan, SearchOverlay},
@@ -1028,21 +1026,19 @@ fn read_post_stage(path: &Path, params: Vec<(String, PostParam)>) -> Option<Post
 /// Sent right after every attach: the daemon answers `OSC 4 ; n ; ?` and
 /// `OSC 10/11/12 ; ?` from it per session, so a session switch re-reports
 /// it to the new session's grid.
-pub(crate) fn configure_theme_frame(
-    cfg: &RendererConfig,
-) -> Result<OutgoingFrame, felis_transport::TransportError> {
+pub(crate) fn configure_theme(cfg: &RendererConfig) -> SessionToDaemonMsg {
     let (fg, bg, cursor) = felis_render_core::palette::configured_theme_report(
         cfg.theme.fg.as_deref(),
         cfg.theme.bg.as_deref(),
         cfg.theme.cursor.as_deref(),
     );
     let palette = felis_render_core::palette::configured_palette_report(&cfg.theme.palette);
-    OutgoingFrame::ordered(&SessionToDaemonMsg::ConfigureTheme {
+    SessionToDaemonMsg::ConfigureTheme {
         fg,
         bg,
         cursor,
         palette,
-    })
+    }
 }
 
 fn run_client(
@@ -1155,9 +1151,7 @@ fn drive(
 
     // First client→daemon frame: otherwise the daemon answers `OSC 11 ; ?`
     // with xterm white (the "neovim colors look inverted" bug).
-    if let Ok(frame) = configure_theme_frame(&startup.renderer_cfg) {
-        drop(outbox.send(frame));
-    }
+    drop(outbox.send_session(&configure_theme(&startup.renderer_cfg)));
 
     let a11y_proxy = event_loop.create_proxy();
     let mut app = App::new(
@@ -1230,7 +1224,7 @@ struct App {
     renderer_cfg: RendererConfig,
     outgoing: Option<Outbox>,
     /// `None` only briefly between detach and the new pump landing;
-    /// `send_input` / `send_control` gate on a missing `outgoing`.
+    /// `send_input` / `send_session` gate on a missing `outgoing`.
     pump: Option<Pumps>,
     /// Bumped by `install_new_session` before the swap and stamped onto
     /// every connection-scoped [`AppEvent`]. `Pumps::abort_reader` alone

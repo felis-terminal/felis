@@ -4,10 +4,7 @@
 use std::error::Error;
 
 use felis_client_core::local_socket::resolve_local_socket;
-use felis_client_core::{AttachIntent, Offer, ShadowScreen, connect};
-use felis_protocol::MessageKind;
-use felis_protocol::messages::GridMsg;
-use felis_transport::{Delivery, Incoming};
+use felis_client_core::{AttachIntent, Event, Offer, ShadowScreen, connect};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -24,19 +21,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let mut shadow = ShadowScreen::new(info.dims.rows, info.dims.cols);
 
     let mut burst_seen = false;
-    while let Some(frame) = conn.next_frame().await? {
-        // Not `codec::decode` on the raw body: the driver also refuses a
-        // frame that is illegal for this side, phase or stream.
-        let Incoming::Payload(payload) = conn.driver.classify(&frame)? else {
+    while let Some(event) = conn.next_event().await? {
+        let Event::Grid(msg) = event else {
             continue;
         };
-        if payload.kind != MessageKind::Grid {
-            continue;
-        }
-        let Delivery::Deliver(delivered) = conn.driver.decode::<GridMsg>(&payload)? else {
-            continue;
-        };
-        shadow.apply(&delivered.msg)?;
+        shadow.apply(&msg)?;
         burst_seen |= shadow.is_rehydrating();
         if burst_seen && !shadow.is_rehydrating() {
             break;
@@ -49,7 +38,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let cells = screen.row_content(row).unwrap_or_default();
         println!(
             "{}",
-            felis_grid::row_text_trim(cells, screen.cluster_table())
+            felis_client_core::grid::row_text_trim(cells, screen.cluster_table())
         );
     }
     Ok(())

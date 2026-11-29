@@ -39,7 +39,7 @@ fn the_cli_never_hand_rolls_a_stream_open() {
     assert!(
         offenders.is_empty(),
         "open the stream through felis_client_core (`Connection::open_stream`, \
-         `Connection::subscribe_notifications`, or `open_stream` + `begin_stream`) \
+         `Connection::subscribe_notifications`, or `Outbox::open_stream`) \
          instead of:\n{}",
         offenders.join("\n"),
     );

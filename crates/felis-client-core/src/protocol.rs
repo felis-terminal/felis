@@ -25,3 +25,13 @@ pub use felis_protocol::messages::{
 };
 pub use felis_protocol::session_prefix::{SHORT_SESSION_PREFIX_MIN, short_session_prefix};
 pub use felis_protocol::{BuildIdentity, ImageId, PlacementId, RowPayload, SessionHex};
+
+/// The per-operation limits a client shapes its input to (REQ-105a); a
+/// send past one is refused with [`crate::SendError::OverLimit`].
+pub mod limits {
+    pub use felis_protocol::limits::{
+        MAX_KEY_CHARACTER_BYTES, MAX_KEY_TEXT_BYTES, MAX_PASTE_BYTES, MAX_SEND_STEPS,
+        PTY_INPUT_BUDGET,
+    };
+    pub use felis_protocol::messages::{MAX_RAW_INPUT_BYTES, MAX_SEARCH_PATTERN_BYTES};
+}

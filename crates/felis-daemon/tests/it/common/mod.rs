@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use felis_client_core::{AttachIntent, Offer, ShadowScreen, connect};
-use felis_protocol::{MessageKind, codec, messages::GridMsg};
+use felis_client_core::{AttachIntent, Event, Offer, ShadowScreen, connect};
+use felis_protocol::messages::GridMsg;
 
 mod kitty;
 #[cfg(windows)]
@@ -97,11 +97,10 @@ pub(crate) async fn rehydrated_screen(endpoint: &Path, id: u128) -> ShadowScreen
     let mut shadow = ShadowScreen::new(info.dims.rows, info.dims.cols);
     let mut began = false;
     let read = async {
-        while let Some(frame) = conn.next_frame().await.unwrap() {
-            if frame.kind != MessageKind::Grid.as_u16() {
+        while let Some(event) = conn.next_event().await.unwrap() {
+            let Event::Grid(msg) = event else {
                 continue;
-            }
-            let msg = codec::decode::<GridMsg>(&frame.body).unwrap();
+            };
             began |= matches!(msg, GridMsg::RehydrateBegin);
             let ended = matches!(msg, GridMsg::RehydrateEnd);
             shadow.apply(&msg).unwrap();

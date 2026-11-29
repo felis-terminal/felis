@@ -3,14 +3,14 @@
 use super::{
     Action, ActivationTarget, App, AppEvent, ClipboardScope, DEFAULT_FONT_SIZE_LOGICAL_PX,
     DragState, GridPos, ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing,
-    Modifiers, MouseAction, MouseButton, MouseEvent, MouseState, Offer, OutgoingFrame,
-    PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer,
-    SearchDirection, SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi,
-    SearchUiMode, Selection, SessionInfo, SessionToDaemonMsg, SwitchState, Theme, TrailRecord,
-    TrailState, ViewportPosition, activation_target, codec, compose_window_title,
-    composed_row_for_line, config, configured_font_size_logical_px, cursor_trail, error,
-    font_features_differ, font_settings_differ, font_stack_inputs_differ, info, keymap_adapter,
-    launch_args, live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
+    Modifiers, MouseAction, MouseButton, MouseEvent, MouseState, Offer, PhysicalPosition,
+    PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer, SearchDirection,
+    SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi, SearchUiMode,
+    Selection, SessionInfo, SessionToDaemonMsg, SwitchState, Theme, TrailRecord, TrailState,
+    ViewportPosition, activation_target, compose_window_title, composed_row_for_line, config,
+    configured_font_size_logical_px, cursor_trail, error, font_features_differ,
+    font_settings_differ, font_stack_inputs_differ, info, keymap_adapter, launch_args,
+    live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
     reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events,
     viewport_for_hit, warn,
 };
@@ -492,7 +492,7 @@ impl App {
     /// window-close button.
     pub(crate) fn request_detach(&self, reason: &'static str) {
         info!(reason, "detaching; the session survives in the daemon");
-        self.send_control(&SessionToDaemonMsg::Detach);
+        self.send_session(&SessionToDaemonMsg::Detach);
         self.events.send(AppEvent::Detached);
     }
 
@@ -741,7 +741,7 @@ impl App {
         };
         warn!(
             len,
-            cap = felis_protocol::messages::MAX_PASTE_BYTES,
+            cap = felis_client_core::protocol::limits::MAX_PASTE_BYTES,
             "paste refused: over the per-operation limit"
         );
         // On the bar as well as in the log: from the keyboard a refusal
@@ -1404,10 +1404,8 @@ impl App {
         // channel, so it reliably goes out. Not through `enqueue`: a
         // refusal there posts `DaemonClosed` stamped with the generation
         // bumped above, which reads as the new connection dropping.
-        if let Some(departing) = self.outgoing.take()
-            && let Ok(frame) = OutgoingFrame::ordered(&SessionToDaemonMsg::Detach)
-        {
-            drop(departing.send(frame));
+        if let Some(departing) = self.outgoing.take() {
+            drop(departing.send_session(&SessionToDaemonMsg::Detach));
         }
         // Dropped through `retire`, not by the take alone: the sender is
         // gone now, but a writer parked on a stalled carrier would never
@@ -1476,9 +1474,7 @@ impl App {
 
     /// Best-effort: a missing `outgoing` (mid-switch gap) drops the hint.
     pub(crate) fn send_configure_theme(&self) {
-        if let Ok(frame) = crate::configure_theme_frame(&self.renderer_cfg) {
-            self.enqueue(frame);
-        }
+        self.send_session(&crate::configure_theme(&self.renderer_cfg));
     }
 
     /// For `DECSET 2031` / `DSR ? 996 n` programs (kitty / ghostty /
@@ -1499,18 +1495,16 @@ impl App {
     /// variant alone which queued frame a new one supersedes, and
     /// [`seals_key`] which queued slot this one closes behind it.
     pub(crate) fn send_input(&self, msg: &InputMsg) {
-        // The encode happens here rather than in `FrameWriter::send`,
-        // so an over-limit paste or raw payload costs the window its
-        // carrier rather than one frame unless it is dropped here.
-        match OutgoingFrame::input(msg) {
-            Ok(frame) => {
-                let mut intent = self.viewport_intent.get();
-                intent.note(msg);
-                self.viewport_intent.set(intent);
-                self.enqueue(frame);
-            }
-            Err(err) => warn!(%err, "dropping an over-limit outgoing frame"),
+        let Some(outgoing) = self.outgoing.as_ref() else {
+            return;
+        };
+        let sent = outgoing.send_input(msg);
+        if sent.is_ok() {
+            let mut intent = self.viewport_intent.get();
+            intent.note(msg);
+            self.viewport_intent.set(intent);
         }
+        self.report_send_failure(sent);
     }
 
     /// At the live bottom both on screen and in every viewport request
@@ -1571,11 +1565,9 @@ impl App {
         // Composed text past the per-key cap is an IME commit wearing a
         // keystroke's clothes; admission would refuse it, so it takes
         // the path a commit already takes.
-        if event
-            .text
-            .as_ref()
-            .is_some_and(|text| text.len() > felis_protocol::limits::MAX_KEY_TEXT_BYTES)
-        {
+        if event.text.as_ref().is_some_and(|text| {
+            text.len() > felis_client_core::protocol::limits::MAX_KEY_TEXT_BYTES
+        }) {
             if let Some(text) = event.text {
                 self.ferry_key_bytes(text.into_bytes());
             }
@@ -1633,24 +1625,10 @@ impl App {
         }
     }
 
-    /// The kind comes from `WireCodec::KIND`, so shipping a message under
-    /// the wrong kind is unrepresentable here.
-    pub(crate) fn send_control<
-        M: codec::WireCodec + felis_protocol::MinorGated + felis_protocol::messages::Directed + Clone,
-    >(
-        &self,
-        msg: &M,
-    ) {
-        match OutgoingFrame::ordered(msg) {
-            Ok(frame) => self.enqueue(frame),
-            Err(err) => warn!(%err, "dropping an unsendable outgoing frame"),
-        }
-    }
-
-    /// Drops frames when `outgoing` is missing mid-switch.
-    fn enqueue(&self, frame: OutgoingFrame) {
+    /// Drops the message when `outgoing` is missing mid-switch.
+    pub(crate) fn send_session(&self, msg: &SessionToDaemonMsg) {
         if let Some(outgoing) = self.outgoing.as_ref() {
-            self.report_send_failure(outgoing.send(frame));
+            self.report_send_failure(outgoing.send_session(msg));
         }
     }
 
@@ -1671,7 +1649,12 @@ impl App {
                     conn_gen: self.conn_gen,
                 });
             }
-            Err(err @ (SendError::Invalid(_) | SendError::Exhausted(_))) => {
+            Err(
+                err @ (SendError::OverLimit { .. }
+                | SendError::MinorTooOld { .. }
+                | SendError::Invalid(_)
+                | SendError::Exhausted(_)),
+            ) => {
                 warn!(%err, "dropping an unsendable outgoing frame");
             }
         }
@@ -1859,9 +1842,9 @@ pub(crate) fn cell_for_position(
 /// `Some(notice)` for a paste past [`MAX_PASTE_BYTES`], `None` for one
 /// the window may send.
 ///
-/// [`MAX_PASTE_BYTES`]: felis_protocol::messages::MAX_PASTE_BYTES
+/// [`MAX_PASTE_BYTES`]: felis_client_core::protocol::limits::MAX_PASTE_BYTES
 pub(crate) fn paste_refusal(len: usize) -> Option<String> {
-    let cap = felis_protocol::messages::MAX_PASTE_BYTES;
+    let cap = felis_client_core::protocol::limits::MAX_PASTE_BYTES;
     (len > cap).then(|| format!("paste refused: {len} bytes, over the {cap}-byte limit"))
 }
 
