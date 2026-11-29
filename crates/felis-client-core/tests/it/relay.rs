@@ -13,7 +13,7 @@ use felis_client_core::json::{
     SpawnArgsJson, session_id_hex,
 };
 use felis_client_core::relay::{InputError, Relay, RelayConfig, RelayStream, StreamMessage, Theme};
-use felis_client_core::{Carrier, DEFAULT_STREAM_BUFFER};
+use felis_client_core::{Carrier, DEFAULT_STREAM_BUFFER, DaemonCommand, SpawnConnectError};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -27,6 +27,7 @@ async fn relay_on(socket: &Path, theme: Theme) -> Relay {
     Relay::connect(RelayConfig {
         carrier: Carrier::Local(socket.to_path_buf().into()),
         remote_spawn: RemoteSpawn::Refuse,
+        local_spawn: None,
         theme,
     })
     .await
@@ -133,6 +134,38 @@ async fn until_detached(relay: &Relay, session: SessionId) {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+fn on_cold_socket(local_spawn: Option<DaemonCommand>) -> (tempfile::TempDir, RelayConfig) {
+    let tmp = private_dir();
+    let config = RelayConfig {
+        carrier: Carrier::Local(tmp.path().join("cold.sock").into()),
+        remote_spawn: RemoteSpawn::Refuse,
+        local_spawn,
+        theme: Theme::default(),
+    };
+    (tmp, config)
+}
+
+#[tokio::test]
+async fn a_relay_with_no_local_spawn_only_dials_a_cold_socket() {
+    let (_tmp, config) = on_cold_socket(None);
+    assert!(matches!(
+        Relay::connect(config).await,
+        Err(SpawnConnectError::Connect(_))
+    ));
+}
+
+/// A program on no `PATH` forks rather than handing off to a user
+/// manager, so the spawn fails here without starting anything.
+#[tokio::test]
+async fn a_relay_with_a_local_spawn_starts_the_daemon_a_cold_socket_lacks() {
+    let missing = DaemonCommand::new("felis-daemon-that-is-not-installed", ["serve"]);
+    let (_tmp, config) = on_cold_socket(Some(missing));
+    assert!(matches!(
+        Relay::connect(config).await,
+        Err(SpawnConnectError::Spawn { ref program, .. }) if program == "felis-daemon-that-is-not-installed"
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
