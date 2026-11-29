@@ -57,18 +57,9 @@ impl GlyphInputs {
         GlyphIndex::cell_metrics_for(&self.stack, self.font_size_physical_px, self.cell_scale)
     }
 
-    fn sheet(
-        &self,
-        registry: &SheetRegistry,
-        device: &Device,
-        upload_mode: UploadMode,
-        atlas_side: NonZeroU32,
-    ) -> Arc<Mutex<GlyphSheet>> {
-        registry.get_or_create(&self.key(), || {
-            let index = GlyphIndex::new(self.stack.clone(), self.font_size_physical_px, atlas_side)
-                .with_cell_scale(self.cell_scale);
-            GlyphSheet::new(device, upload_mode, index, atlas_side)
-        })
+    fn index(&self, atlas_side: NonZeroU32) -> GlyphIndex {
+        GlyphIndex::new(self.stack.clone(), self.font_size_physical_px, atlas_side)
+            .with_cell_scale(self.cell_scale)
     }
 }
 
@@ -172,6 +163,36 @@ impl SheetRegistry {
         sheet
     }
 
+    /// Moves `held` to the sheet of `key`: the live one, else `held`
+    /// itself rebuilt over its own textures when no other renderer holds
+    /// it, else a new one.
+    fn move_to(
+        &self,
+        key: &SheetKey,
+        held: &mut Arc<Mutex<GlyphSheet>>,
+        index: impl FnOnce() -> GlyphIndex,
+        create: impl FnOnce(GlyphIndex) -> GlyphSheet,
+    ) {
+        let mut sheets = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(sheet) = sheets.get(key).and_then(Weak::upgrade) {
+            *held = sheet;
+            return;
+        }
+        // Only an upgrade under this lock hands out another holder.
+        if Arc::strong_count(held) == 1 {
+            let mut sheet = lock_sheet(held);
+            sheet.index = index();
+            sheet.ping_pong_logged = false;
+            drop(sheet);
+            let ptr = Arc::as_ptr(held);
+            sheets.retain(|_, sheet| sheet.strong_count() > 0 && sheet.as_ptr() != ptr);
+        } else {
+            sheets.retain(|_, sheet| sheet.strong_count() > 0);
+            *held = Arc::new(Mutex::new(create(index())));
+        }
+        sheets.insert(key.clone(), Arc::downgrade(held));
+    }
+
     #[cfg(all(test, not(windows)))]
     pub(crate) fn entries(&self) -> usize {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
@@ -224,7 +245,14 @@ impl GlyphCache {
             cell_scale,
             features,
         };
-        let sheet = inputs.sheet(&ctx.sheets, &ctx.device, ctx.upload_mode, atlas_side);
+        let sheet = ctx.sheets.get_or_create(&inputs.key(), || {
+            GlyphSheet::new(
+                &ctx.device,
+                ctx.upload_mode,
+                inputs.index(atlas_side),
+                atlas_side,
+            )
+        });
         Self {
             registry: ctx.sheets.clone(),
             device: ctx.device.clone(),
@@ -299,11 +327,12 @@ impl GlyphCache {
     /// Moves to the sheet of the current glyph inputs, which may be the
     /// one already held.
     fn rekey(&mut self) {
-        self.sheet = self.inputs.sheet(
-            &self.registry,
-            &self.device,
-            self.upload_mode,
-            self.atlas_side,
+        let (device, upload_mode, side) = (&self.device, self.upload_mode, self.atlas_side);
+        self.registry.move_to(
+            &self.inputs.key(),
+            &mut self.sheet,
+            || self.inputs.index(side),
+            |index| GlyphSheet::new(device, upload_mode, index, side),
         );
         self.bind_group = bind_group(&self.device, &self.layout, &self.sampler, &self.sheet);
         self.metrics = self.inputs.cell_metrics();

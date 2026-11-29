@@ -104,6 +104,42 @@ fn a_changed_glyph_input_moves_a_renderer_to_another_sheet_and_back() {
 }
 
 #[test]
+fn a_renderer_alone_on_its_sheet_keeps_the_sheet_across_a_glyph_input_change() {
+    let ctx = test_context(&noop_instance(), None);
+    let stack = FontStack::new(test_font());
+    let mut a = renderer_on(&ctx, &stack, &RendererConfig::default());
+    let sheet = Arc::as_ptr(&a.glyphs.sheet());
+    let size = a.glyphs.font_size_physical_px();
+    a.reload_font_size(size + 2.0);
+    assert_eq!(Arc::as_ptr(&a.glyphs.sheet()), sheet);
+    assert_eq!(ctx.sheets.entries(), 1, "the old key's entry is gone");
+
+    let b = renderer_on(&ctx, &stack, &RendererConfig::default());
+    assert!(!same_sheet(&a, &b), "b asked for the old size");
+}
+
+/// A sheet rebuilt over its own textures draws what a fresh one draws.
+#[test]
+#[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
+fn a_zoomed_renderer_draws_what_a_renderer_built_at_that_size_draws() {
+    let ctx = test_context(&new_instance(), None);
+    let stack = FontStack::new(test_font());
+    let size = DEFAULT_FONT_SIZE_PHYSICAL_PX + 6.0;
+    let m = GlyphIndex::cell_metrics_for(&stack, size, [1.0, 1.0]);
+    let target = (8 * m.width, m.height);
+    let grid = grid_with(1, 8, "felis@#&");
+    let mut zoomed = offscreen_with(&ctx, &stack, &RendererConfig::default(), target);
+    frame(&mut zoomed, &grid);
+    zoomed.reload_font_size(size);
+    let cfg = RendererConfig {
+        font_size_physical_px: Some(size),
+        ..RendererConfig::default()
+    };
+    let mut fresh = offscreen_with(&ctx, &FontStack::new(test_font()), &cfg, target);
+    assert!(frame(&mut zoomed, &grid) == frame(&mut fresh, &grid));
+}
+
+#[test]
 fn dropping_the_last_renderer_of_a_sheet_frees_it() {
     let ctx = test_context(&noop_instance(), None);
     let stack = FontStack::new(test_font());
