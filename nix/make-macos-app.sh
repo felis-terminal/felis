@@ -28,10 +28,10 @@
 # /Applications, handed to another machine). Symlinks into a build dir
 # or the Nix store would dangle the moment the bundle moves.
 #
-# Why --terminfo lands inside the bundle: the daemon finds the compiled
-# `xterm-felis` entry beside its own executable and hands it to its PTY
-# children, and a window opened from Finder passes through no launcher
-# that could point ncurses anywhere else.
+# Why --terminfo lands inside the bundle: a bundle moved on its own
+# still carries the entry for the commands its launcher runs in-process
+# (`felis doctor`) and for pointing a system database at it. Sessions
+# resolve the copy the daemon writes, not this one.
 #
 # Usage:
 #   make-macos-app.sh [--client PATH] [--daemon PATH] [--cli PATH]

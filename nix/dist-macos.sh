@@ -212,9 +212,8 @@ rcodesign sign "$app" >/dev/null
 
 # The symlink loop and the TERMINFO_DIRS export are the Linux
 # launcher's, for the reasons nix/dist-linux.sh gives. The export names
-# the bundle's copy rather than share/terminfo because the daemon adds
-# that same directory to its sessions, and one path dedupes where two
-# would not.
+# the bundle's copy rather than share/terminfo, so it still resolves for
+# a felis.app moved out of the archive.
 cat >"$out/bin/felis" <<'EOF'
 #!/bin/sh
 self=$0

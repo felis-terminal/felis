@@ -563,6 +563,29 @@
             files = "^(dev/flake-module\\.nix|tools/unicode/gen_tables\\.py|crates/felis-grid/src/uax29/tables\\.rs|crates/felis-shaping/src/presentation/tables\\.rs)$";
             pass_filenames = false;
           };
+          terminfo = {
+            enable = true;
+            name = "terminfo";
+            description = "compare the embedded compiled entry with felis.terminfo; fails when it is stale (`just terminfo`)";
+            entry = toString (
+              pkgs.writeShellScript "felis-terminfo-check" ''
+                export PATH=${
+                  pkgs.lib.makeBinPath [
+                    pkgs.ncurses
+                    pkgs.coreutils
+                    pkgs.diffutils
+                    pkgs.findutils
+                    pkgs.gawk
+                    pkgs.gnugrep
+                  ]
+                }:$PATH
+                exec ${pkgs.bash}/bin/bash nix/check-terminfo.sh \
+                  crates/felis-daemon/terminfo/felis.terminfo crates/felis-daemon/terminfo/xterm-felis
+              ''
+            );
+            files = "^(crates/felis-daemon/terminfo/|nix/(check|compile)-terminfo\\.sh$)";
+            pass_filenames = false;
+          };
           prose-check-tests = {
             enable = true;
             name = "prose check tests";

@@ -178,6 +178,9 @@ The slots felis uses:
 
 - **Config:** `ProjectDirs::config_dir()`. felis reads its single TOML config from this directory.
 - **Cache:** `ProjectDirs::cache_dir()`, unused. Scrollback never lands on disk: it is RAM-only (REQ-609).
+- **terminfo (Unix):** `data_local_dir()/terminfo/<digest>/`, where the daemon writes the compiled `xterm-felis` entry
+  it carries and which it lists in every session's `TERMINFO_DIRS`
+  ([terminal-identity.md](terminal-identity.md#the-terminfo-entry)).
 - **Runtime / daemon socket:** `/tmp/felis.<uid>/`, derived from the uid alone rather than from
   `ProjectDirs::runtime_dir()` or any environment variable, so an SSH login, a relay and a desktop session reach one
   daemon ([cli.md](cli.md#carrier-and-connection-lifetime) "Carrier and connection lifetime" states the rule;

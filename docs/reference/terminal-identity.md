@@ -74,25 +74,26 @@ match xterm's replies, not felis's.
 The compiled entry adheres to macOS ncurses 6.0 constraints: compiled size must remain under 4096 bytes and color pairs
 are bounded by `pairs#0x7fff` (validated by `nix/compile-terminfo.sh`).
 
-The Nix package and the Linux and macOS release archives install the compiled entry under `share/terminfo`, and
-`felis.app` carries a copy under `Contents/Resources/terminfo`. On Unix the daemon prepends the directory shipped with
-its own executable to every session's `TERMINFO_DIRS`: the bundle's `Contents/Resources/terminfo` on macOS, else the
-install prefix's `share/terminfo`, with symlinks to the executable resolved first. It keeps any existing value,
-including one the spawn request sets, and, when the variable was unset, appends a trailing empty element that stands for
-the host's default directories. A directory already listed is not added again, and a daemon whose tree ships no entry (a
-`cargo build`, a distribution package that installs into the system database) leaves the variable alone. The archives'
-`bin/` launchers prepend the same directory for the commands they run themselves, which is how `felis doctor` finds it.
+The daemon binary carries the compiled entry (`crates/felis-daemon/terminfo/xterm-felis`, regenerated from the source by
+`just terminfo`). On Unix, before each session spawn, it makes sure `<data_local_dir>/terminfo/<digest>/` holds that
+entry under both leaf spellings (`x/` and `78/`), rewriting a missing or different file through a uniquely named
+temporary file and a rename, and prepends that directory to the session's `TERMINFO_DIRS`. `<data_local_dir>` is the
+`directories` crate's `ProjectDirs::data_local_dir()` (`~/.local/share/felis` on Linux,
+`~/Library/Application Support/felis` on macOS) and `<digest>` is derived from the entry's bytes, so each entry revision
+has its own directory and none is removed. The daemon keeps any existing value, including one the spawn request sets,
+behind its directory, and, when the variable was unset, appends a trailing empty element that stands for the host's
+default directories. A directory already listed is not added again. When the entry cannot be written, the daemon logs a
+warning and the session spawns with `TERMINFO_DIRS` as it would otherwise have it.
 
-A program that serves sessions from `felis-daemon` in its own executable has no such directory beside it. The library
-exports the entry's source as `felis_daemon::TERMINFO_SOURCE`; the embedder compiles it with `tic -x` into a directory
-of its choosing and names that directory in `DaemonCaps::terminfo_dir`, which the daemon lists in place of the shipped
-one, by the same rules. Set to `None`, the field leaves `TERMINFO_DIRS` as the spawn would otherwise have it. The daemon
-never compiles the entry itself.
+The Nix package and the Linux and macOS release archives also install the compiled entry under `share/terminfo`, and
+`felis.app` carries a copy under `Contents/Resources/terminfo`. Sessions do not read those copies; the archives' `bin/`
+launchers prepend them for the commands they run themselves, which is how `felis doctor` finds the entry, and they are
+what a system database install uses. `felis_daemon::TERMINFO_SOURCE` exports the entry's source for the same purposes.
 
-On systems where `xterm-felis` is not yet installed in the system terminfo database
-(`tic -x crates/felis-daemon/terminfo/felis.terminfo`), applications may fail terminfo lookups. Users can fall back to
-standard profiles via `FELIS_TERM=xterm-256color`; a host reached by `ssh` gets the entry from the function in "Hosts
-reached by ssh".
+Programs started outside felis sessions, on a system where `xterm-felis` is not installed in the terminfo database
+(`tic -x crates/felis-daemon/terminfo/felis.terminfo`), may fail terminfo lookups. Users can fall back to standard
+profiles via `FELIS_TERM=xterm-256color`; a host reached by `ssh` gets the entry from the function in "Hosts reached by
+ssh".
 
 ## Hosts reached by ssh
 
