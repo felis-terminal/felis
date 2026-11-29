@@ -190,24 +190,14 @@ pub struct GlyphIndex {
     /// Text and style suffice as keys because font, size, and features are fixed.
     /// Avoids shaping costs on every frame.
     shaped_runs: [HashMap<String, Vec<ShapedGlyph>>; 4],
-    /// Overlay clusters (pre-edit, bar labels) shaped like a grid cluster
-    /// cell. Lives here so a font, size or feature reload drops it with
-    /// the faces its glyph ids belong to.
-    overlay_clusters: HashMap<String, Vec<ClusterGlyph>>,
     /// The fitted pixel size of each overrunning cluster, keyed by its
     /// text, block columns and shaped key: measuring rasterizes every
     /// glyph, which each repaint of a prompt would otherwise repeat.
     cluster_fits: HashMap<(String, u16, SizingKey), u16>,
     pending: Vec<PendingUpload>,
-    primed: HashSet<(char, SizingKey), RandomState>,
-    /// Set when a whole-atlas reset fires mid-walk: the slots the walk
-    /// already handed out are gone, so the renderer walks again before
-    /// building the frame's instances.
-    atlas_reset_during_walk: bool,
+    /// The sheet's generation: every whole-sheet reset moves it, which
+    /// tells each walker sharing the index that its slots are gone.
     atlas_resets: u64,
-    /// The last complete walk's key; a recycle drops it along with the
-    /// slots, so the next walk covers every row.
-    walked: Option<WalkKey>,
 }
 
 /// What a grid walk's result depends on besides the cells of the rows
@@ -255,14 +245,24 @@ impl GlyphIndex {
             blank_slots: 0,
             placed_slots: 0,
             shaped_runs: std::array::from_fn(|_| HashMap::new()),
-            overlay_clusters: HashMap::new(),
             cluster_fits: HashMap::new(),
             pending: Vec::new(),
-            primed: HashSet::default(),
-            atlas_reset_during_walk: false,
             atlas_resets: 0,
-            walked: None,
         }
+    }
+
+    /// The cell an index built from these inputs measures, without
+    /// building it.
+    #[must_use]
+    pub fn cell_metrics_for(
+        stack: &FontStack,
+        font_size_physical_px: f32,
+        scale: [f32; 2],
+    ) -> CellMetrics {
+        stack
+            .primary()
+            .cell_metrics(font_size_physical_px)
+            .with_cell_scale(scale)
     }
 
     /// Scrollback streams unbounded unique row texts; at ~2.5 KiB per
@@ -281,8 +281,8 @@ impl GlyphIndex {
 
     /// Returns `true` when this call shaped (a miss), `false` on a memo
     /// hit. `features` must be constant for the life of the index: the
-    /// memo keys on text alone because the renderer routes every feature
-    /// change through a reload that rebuilds the `GlyphIndex`
+    /// memo keys on text alone because the renderer keys its sheet on the
+    /// features, so a feature change moves it to another index
     /// (`reload_font_features`).
     pub fn shape_run_cached(
         &mut self,
@@ -563,53 +563,6 @@ impl GlyphIndex {
         (px > 0).then_some(px)
     }
 
-    /// Overlay text is typed by the user, not streamed by a producer, so
-    /// a frame holds a handful of clusters at most.
-    const OVERLAY_CLUSTER_MAX: usize = 256;
-
-    /// Bounds the overlay shapes between frames, never during one: the
-    /// frame paints every cluster it primed.
-    pub fn trim_overlay_clusters(&mut self) {
-        if self.overlay_clusters.len() > Self::OVERLAY_CLUSTER_MAX {
-            self.overlay_clusters.clear();
-        }
-    }
-
-    /// Shapes `text`, one multi-scalar cluster of overlay text, as
-    /// `composite_cluster` shapes a cluster cell, and primes its glyphs.
-    pub fn ensure_overlay_cluster(&mut self, shaper: &mut Shaper, text: &str) {
-        if !self.overlay_clusters.contains_key(text) {
-            let shaping = shaper.shape_cluster(
-                &self.stack,
-                self.font_size_physical_px,
-                FontStyle::REGULAR,
-                text,
-            );
-            let font_id = saturated_face_id(shaping.font_id);
-            let glyphs = shaping
-                .glyphs
-                .iter()
-                .map(|g| ClusterGlyph {
-                    glyph_id: g.glyph_id,
-                    font_id,
-                    advance_px: g.advance_px,
-                    x_offset_px: g.x_offset_px,
-                    y_offset_px: g.y_offset_px,
-                })
-                .collect();
-            self.overlay_clusters.insert(text.to_owned(), glyphs);
-        }
-        let cell_height = self.metrics.height;
-        let primes: Vec<(GlyphId, u16)> = self.overlay_clusters[text]
-            .iter()
-            .map(|g| (g.glyph_id, g.font_id))
-            .collect();
-        for (glyph_id, font_id) in primes {
-            let key = SizingKey::default().with_font_id(usize::from(font_id));
-            self.ensure_glyph_id(glyph_id, cell_height, key);
-        }
-    }
-
     /// Dropping a `None` entry cannot change a frame: [`AtlasView`]
     /// lookups read a missing key and a blank one alike as no slot.
     fn insert_slot(&mut self, key: (SlotKey, u32, SizingKey), slot: Option<GlyphSlot>) {
@@ -639,62 +592,17 @@ impl GlyphIndex {
         self.pending.drain(..)
     }
 
-    fn begin_populate(&mut self) {
-        self.primed.clear();
-        self.atlas_reset_during_walk = false;
-    }
-
-    /// True means the slots primed before the reset are gone; the
-    /// renderer walks once more (`Renderer::render`).
-    #[must_use]
-    pub const fn atlas_was_reset(&self) -> bool {
-        self.atlas_reset_during_walk
-    }
-
     /// Counts every recycle, across walks; a new index restarts at zero.
     #[must_use]
     pub const fn atlas_resets(&self) -> u64 {
         self.atlas_resets
     }
 
-    /// Deduplicated by the cache key, not the char: sized variants
-    /// share a base glyph but land distinct entries.
-    fn prime_char(&mut self, glyph: char, cell_height: u32, sizing: SizingKey) {
-        if self.primed.insert((glyph, sizing)) {
-            self.ensure(glyph, cell_height, sizing);
-        }
-    }
-
+    /// Primes every char cell of `screen`, with no shaping.
     pub fn populate(&mut self, screen: &ScreenBuffer) {
-        self.begin_populate();
+        let mut primed = Primed::default();
         for r in 0..screen.rows() {
-            self.populate_row(screen, r);
-        }
-    }
-
-    fn populate_row(&mut self, screen: &ScreenBuffer, r: u16) {
-        let cell_height = self.metrics.height;
-        for c in 0..screen.cols() {
-            let Some(cell) = screen.cell(r, c) else {
-                continue;
-            };
-            // Clusters are skipped: the shaping walk's cluster arm primes them,
-            // so a per-char slot primed here would never be read
-            // (docs/explanation/data-model/grid-and-cells.md "Cluster interning").
-            let glyph = match &cell.grapheme {
-                Grapheme::Empty
-                | Grapheme::Spacer
-                | Grapheme::SizedSpacer
-                | Grapheme::Cluster(_) => continue,
-                Grapheme::Ascii(b) => *b as char,
-                Grapheme::Char(c) => *c,
-            };
-            let sizing = screen
-                .cell_sizing(r, c)
-                .map(|s| sizing_key_from(*s))
-                .unwrap_or_default()
-                .with_style(font_style_of(screen.style(cell.style).flags));
-            self.prime_char(glyph, cell_height, sizing);
+            primed.populate_row(self, screen, r);
         }
     }
 
@@ -717,20 +625,15 @@ impl GlyphIndex {
 
     /// Both sheets reset together even when only one overflowed, so no
     /// orphaned allocation leaks space across repeated resets. `shape`
-    /// and `shaped_runs` are position-independent and stay warm. The
-    /// walk's dedup set goes too: it records "already primed this walk",
-    /// which the reset just made false for every entry.
-    fn reset_atlas_full(&mut self) {
+    /// and `shaped_runs` are position-independent and stay warm.
+    pub fn reset_atlas_full(&mut self) {
         self.atlas.reset();
         self.color_atlas.reset();
         self.slots.clear();
         self.blank_slots = 0;
         self.placed_slots = 0;
         self.pending.clear();
-        self.primed.clear();
-        self.atlas_reset_during_walk = true;
         self.atlas_resets += 1;
-        self.walked = None;
     }
 
     fn try_allocate(&mut self, bitmap: GlyphBitmap) -> AllocOutcome {
@@ -763,6 +666,59 @@ impl GlyphIndex {
             is_color,
             fills_cell: false,
         })
+    }
+}
+
+/// Per-walk dedup of primed chars. A reset by any walker on the index
+/// empties it, since it records "already primed this walk" for slots
+/// the reset dropped.
+#[derive(Default)]
+struct Primed {
+    set: HashSet<(char, SizingKey), RandomState>,
+    generation: u64,
+}
+
+impl Primed {
+    fn begin(&mut self, index: &GlyphIndex) {
+        self.set.clear();
+        self.generation = index.atlas_resets;
+    }
+
+    /// Deduplicated by the cache key, not the char: sized variants
+    /// share a base glyph but land distinct entries.
+    fn prime(&mut self, index: &mut GlyphIndex, glyph: char, cell_height: u32, sizing: SizingKey) {
+        if self.generation != index.atlas_resets {
+            self.begin(index);
+        }
+        if self.set.insert((glyph, sizing)) {
+            index.ensure(glyph, cell_height, sizing);
+        }
+    }
+
+    fn populate_row(&mut self, index: &mut GlyphIndex, screen: &ScreenBuffer, r: u16) {
+        let cell_height = index.metrics.height;
+        for c in 0..screen.cols() {
+            let Some(cell) = screen.cell(r, c) else {
+                continue;
+            };
+            // Clusters are skipped: the shaping walk's cluster arm primes them,
+            // so a per-char slot primed here would never be read
+            // (docs/explanation/data-model/grid-and-cells.md "Cluster interning").
+            let glyph = match &cell.grapheme {
+                Grapheme::Empty
+                | Grapheme::Spacer
+                | Grapheme::SizedSpacer
+                | Grapheme::Cluster(_) => continue,
+                Grapheme::Ascii(b) => *b as char,
+                Grapheme::Char(c) => *c,
+            };
+            let sizing = screen
+                .cell_sizing(r, c)
+                .map(|s| sizing_key_from(*s))
+                .unwrap_or_default()
+                .with_style(font_style_of(screen.style(cell.style).flags));
+            self.prime(index, glyph, cell_height, sizing);
+        }
     }
 }
 
@@ -977,8 +933,10 @@ impl AtlasView for GlyphIndex {
         self.lookup(SlotKey::FittedGlyph(glyph_id, px), cell_height_px, sizing)
     }
 
-    fn overlay_cluster(&self, text: &str) -> Option<&[ClusterGlyph]> {
-        self.overlay_clusters.get(text).map(Vec::as_slice)
+    /// A bare index holds no overlay shapes: they belong to the walker
+    /// ([`SheetView`]).
+    fn overlay_cluster(&self, _: &str) -> Option<&[ClusterGlyph]> {
+        None
     }
 
     fn sheet_side(&self, sheet: AtlasKind) -> u32 {
@@ -1158,16 +1116,139 @@ impl ShapeFrame {
     }
 }
 
-/// Scratch and bookkeeping for the grid walk, kept apart from the GPU
-/// resources so tests drive it against a bare [`GlyphIndex`].
+/// One renderer's walk over a [`GlyphIndex`] it may share with others:
+/// the scratch, the bookkeeping that decides which rows a walk covers,
+/// and the overlay shapes, kept apart from the GPU resources so tests
+/// drive it against a bare index.
 #[derive(Default)]
 pub struct GridWalker {
     run_text: String,
     run_glyphs: Vec<ShapedGlyph>,
     rows: Vec<u16>,
+    primed: Primed,
+    /// The index's generation when the last walk began.
+    walk_generation: u64,
+    /// The last complete walk's key and the generation its slots are
+    /// in; a reset by any walker moves the generation, so the next walk
+    /// covers every row.
+    walked: Option<(WalkKey, u64)>,
+    /// Overlay clusters (pre-edit, bar labels) shaped like a grid cluster
+    /// cell.
+    overlay_clusters: HashMap<String, Vec<ClusterGlyph>>,
+}
+
+/// The [`AtlasView`] of one walker's frame: the shared index's slots
+/// and that walker's overlay shapes.
+#[derive(Clone, Copy)]
+pub struct SheetView<'a> {
+    pub index: &'a GlyphIndex,
+    pub walker: &'a GridWalker,
+}
+
+impl AtlasView for SheetView<'_> {
+    fn slot(&self, glyph: char, cell_height_px: u32, sizing: SizingKey) -> Option<GlyphSlot> {
+        self.index.slot(glyph, cell_height_px, sizing)
+    }
+
+    fn glyph_id_slot(
+        &self,
+        glyph_id: GlyphId,
+        cell_height_px: u32,
+        sizing: SizingKey,
+    ) -> Option<GlyphSlot> {
+        self.index.glyph_id_slot(glyph_id, cell_height_px, sizing)
+    }
+
+    fn fitted_glyph_id_slot(
+        &self,
+        glyph_id: GlyphId,
+        px: u16,
+        cell_height_px: u32,
+        sizing: SizingKey,
+    ) -> Option<GlyphSlot> {
+        self.index
+            .fitted_glyph_id_slot(glyph_id, px, cell_height_px, sizing)
+    }
+
+    fn overlay_cluster(&self, text: &str) -> Option<&[ClusterGlyph]> {
+        self.walker.overlay_cluster(text)
+    }
+
+    fn sheet_side(&self, sheet: AtlasKind) -> u32 {
+        self.index.sheet_side(sheet)
+    }
 }
 
 impl GridWalker {
+    /// True when the index was reset since the last walk began, by this
+    /// walker's walk or anything primed after it: the slots primed
+    /// before the reset are gone, and the renderer walks once more
+    /// (`Renderer::render`).
+    #[must_use]
+    pub const fn atlas_was_reset(&self, index: &GlyphIndex) -> bool {
+        index.atlas_resets != self.walk_generation
+    }
+
+    /// Forgets everything tied to the index it walked, for a walker
+    /// moving to another one.
+    pub fn forget_index(&mut self) {
+        self.walked = None;
+        self.overlay_clusters.clear();
+    }
+
+    /// Overlay text is typed by the user, not streamed by a producer, so
+    /// a frame holds a handful of clusters at most.
+    const OVERLAY_CLUSTER_MAX: usize = 256;
+
+    /// Bounds the overlay shapes between frames, never during one: the
+    /// frame paints every cluster it primed.
+    pub fn trim_overlay_clusters(&mut self) {
+        if self.overlay_clusters.len() > Self::OVERLAY_CLUSTER_MAX {
+            self.overlay_clusters.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn overlay_cluster(&self, text: &str) -> Option<&[ClusterGlyph]> {
+        self.overlay_clusters.get(text).map(Vec::as_slice)
+    }
+
+    /// Shapes `text`, one multi-scalar cluster of overlay text, as
+    /// `composite_cluster` shapes a cluster cell, and primes its glyphs.
+    pub fn ensure_overlay_cluster(
+        &mut self,
+        index: &mut GlyphIndex,
+        shaper: &mut Shaper,
+        text: &str,
+    ) {
+        if !self.overlay_clusters.contains_key(text) {
+            let shaping = shaper.shape_cluster(
+                index.stack(),
+                index.font_size_physical_px(),
+                FontStyle::REGULAR,
+                text,
+            );
+            let font_id = saturated_face_id(shaping.font_id);
+            let glyphs = shaping
+                .glyphs
+                .iter()
+                .map(|g| ClusterGlyph {
+                    glyph_id: g.glyph_id,
+                    font_id,
+                    advance_px: g.advance_px,
+                    x_offset_px: g.x_offset_px,
+                    y_offset_px: g.y_offset_px,
+                })
+                .collect();
+            self.overlay_clusters.insert(text.to_owned(), glyphs);
+        }
+        let cell_height = index.cell_metrics().height;
+        for g in &self.overlay_clusters[text] {
+            let key = SizingKey::default().with_font_id(usize::from(g.font_id));
+            index.ensure_glyph_id(g.glyph_id, cell_height, key);
+        }
+    }
+
     /// Walks only the rows `screen` marked dirty while `frame` and the
     /// index's slots still hold everything the last walk put there, and
     /// every row otherwise. With empty `features` and no interned
@@ -1186,7 +1267,7 @@ impl GridWalker {
         // for a cluster that has scrolled off, which is harmless.
         let shaped = !features.is_empty() || screen.cluster_count() > 0;
         let key = WalkKey { rows, cols, shaped };
-        let full = index.walked != Some(key);
+        let full = self.walked != Some((key, index.atlas_resets));
         self.rows.clear();
         if full {
             self.rows.extend(0..rows);
@@ -1195,8 +1276,9 @@ impl GridWalker {
             self.rows
                 .extend(dirty.filter_map(|r| u16::try_from(r).ok()));
         }
-        index.walked = None;
-        index.begin_populate();
+        self.walked = None;
+        self.walk_generation = index.atlas_resets;
+        self.primed.begin(index);
         let walk = std::mem::take(&mut self.rows);
         if shaped {
             if full {
@@ -1211,12 +1293,12 @@ impl GridWalker {
         } else {
             frame.reset_empty();
             for &r in &walk {
-                index.populate_row(screen, r);
+                self.primed.populate_row(index, screen, r);
             }
         }
         self.rows = walk;
-        if !index.atlas_was_reset() {
-            index.walked = Some(key);
+        if !self.atlas_was_reset(index) {
+            self.walked = Some((key, index.atlas_resets));
         }
     }
 
@@ -1258,7 +1340,16 @@ impl GridWalker {
                 );
                 continue;
             }
-            shape_cell(index, screen, shaper, stack, r, col, frame);
+            shape_cell(
+                index,
+                &mut self.primed,
+                screen,
+                shaper,
+                stack,
+                r,
+                col,
+                frame,
+            );
             col += 1;
         }
     }
@@ -1281,7 +1372,7 @@ impl GridWalker {
         let cell_height = index.cell_metrics().height;
         let sizing = SizingKey::default().with_style(run.style);
         for ch in self.run_text.chars() {
-            index.prime_char(ch, cell_height, sizing);
+            self.primed.prime(index, ch, cell_height, sizing);
         }
         index.shape_run_cached(
             shaper,
@@ -1294,8 +1385,13 @@ impl GridWalker {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the walk's borrowed inputs, split so the index, dedup set and frame stay separately mutable"
+)]
 fn shape_cell(
     index: &mut GlyphIndex,
+    primed: &mut Primed,
     screen: &ScreenBuffer,
     shaper: &mut Shaper,
     stack: &FontStack,
@@ -1320,7 +1416,7 @@ fn shape_cell(
         .with_style(style);
     let cell_height = index.cell_metrics().height;
     if let Some(glyph) = glyph {
-        index.prime_char(glyph, cell_height, sizing);
+        primed.prime(index, glyph, cell_height, sizing);
         return;
     }
     let Grapheme::Cluster(id) = cell.grapheme else {

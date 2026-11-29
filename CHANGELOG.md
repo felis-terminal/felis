@@ -34,6 +34,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   an autospawn runs; `DaemonCommand::installed()` is the `felis-daemon serve` they ran before. `felis-daemon`'s
   `cli::run_from` runs the daemon's command line from an argv, so a client that ships one executable can route a
   subcommand of its own to the daemon and name it in its `DaemonCommand`.
+- **Library**: `felis-render-wgpu` renderers on one `RenderContext` share their glyph sheets and glyph caches when their
+  font stack (a clone of one `FontStack`), font size, cell scale and font features are equal, so panes drawing one font
+  rasterize and upload each glyph once. `FontStack::id` names a stack, and `RenderError::Poisoned` reports a renderer
+  whose earlier frame panicked mid-render; the host builds another.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
 - **Wire**: the JSON protocol negotiates a minor under its version: `hello` offers `minors`, `welcome` answers the

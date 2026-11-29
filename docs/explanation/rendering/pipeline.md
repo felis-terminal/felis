@@ -135,6 +135,14 @@ buffer only once the submission that read it has retired, and on unified memory 
 in felis's encoder, so both need felis to own the submission. A host pass also cannot be cleared for felis, and the
 post-process passes cover their whole target.
 
+Renderers on one context share their glyph sheets and the caches behind them when their glyph inputs are equal: the same
+font stack (a clone, not an equal stack built anew), font size, cell scale and font features, the inputs that change a
+bitmap, a slot or a shaped run. A frame holds its sheet's lock from the grid walk through its submission, and its glyph
+uploads ride its own encoder, so the frames on a sheet walk, upload, draw and submit in queue order; renderers drawing
+one font on several threads serialize there. Enqueueing each upload as the walk places it, which would release the lock
+after the walk, is the rejected alternative: a reset by another renderer reuses sheet space that a walked but
+unsubmitted frame still samples, and the reset's uploads would reach the queue ahead of that frame's draws.
+
 A readback target, for a consumer that converts frames rather than showing them (a recording-to-video converter, a
 screenshot test), refuses a renderer with a post-process stage. The stages' time uniforms read the host clock, and the
 bundled trail shader paints the whole frame until the client's easing loop has driven the trail state, so a converted

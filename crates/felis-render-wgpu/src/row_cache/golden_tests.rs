@@ -8,7 +8,7 @@ use bytemuck::{Pod, cast_slice};
 use felis_grid::Grid;
 use felis_render_core::{
     SelectionRange,
-    glyphs::{GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame},
+    glyphs::{GLYPH_ATLAS_SIDE, GlyphIndex, GridWalker, ShapeFrame, SheetView},
     overlay::{ConfirmOverlay, LinkPreviewOverlay, PreeditOverlay, SearchHitSpan, SearchOverlay},
     painter::BAR_ELLIPSIS,
     palette::{ResolvedTheme, Theme},
@@ -38,9 +38,14 @@ struct Scenario {
 
 /// The overlay priming `Renderer::populate_overlay_glyphs` does against
 /// the GPU cache, done against the bare index.
-fn prime_overlays(index: &mut GlyphIndex, shaper: &mut Shaper, s: &Scenario) {
+fn prime_overlays(
+    index: &mut GlyphIndex,
+    walker: &mut GridWalker,
+    shaper: &mut Shaper,
+    s: &Scenario,
+) {
     let h = index.cell_metrics().height;
-    index.trim_overlay_clusters();
+    walker.trim_overlay_clusters();
     let texts = [
         s.preedit.as_ref().map(|o| o.text.as_str()),
         s.search.as_ref().map(|o| o.label.as_str()),
@@ -55,7 +60,7 @@ fn prime_overlays(index: &mut GlyphIndex, shaper: &mut Shaper, s: &Scenario) {
                 (Some(c), None) => {
                     index.ensure(c, h, SizingKey::default());
                 }
-                _ => index.ensure_overlay_cluster(shaper, cluster),
+                _ => walker.ensure_overlay_cluster(index, shaper, cluster),
             }
         }
     }
@@ -72,10 +77,11 @@ fn paint(s: &Scenario) -> InstanceBuffers {
     let mut index = GlyphIndex::new(FontStack::pinned_test_stack(), FONT_SIZE_PX, side);
     let mut shaper = Shaper::new();
     let mut shape_frame = ShapeFrame::empty();
-    GridWalker::default().walk(&mut index, screen, &mut shaper, &[], &mut shape_frame);
-    prime_overlays(&mut index, &mut shaper, s);
+    let mut walker = GridWalker::default();
+    walker.walk(&mut index, screen, &mut shaper, &[], &mut shape_frame);
+    prime_overlays(&mut index, &mut walker, &mut shaper, s);
     assert!(
-        !index.atlas_was_reset(),
+        !walker.atlas_was_reset(&index),
         "the scenario fits one atlas sheet"
     );
     let frame = CellFrame {
@@ -97,7 +103,11 @@ fn paint(s: &Scenario) -> InstanceBuffers {
         ..Theme::default()
     });
     let metrics = index.cell_metrics();
-    let (out, _) = cache.paint_frame(screen, metrics, &theme, &index, &shape_frame, &frame);
+    let atlas = SheetView {
+        index: &index,
+        walker: &walker,
+    };
+    let (out, _) = cache.paint_frame(screen, metrics, &theme, &atlas, &shape_frame, &frame);
     InstanceBuffers {
         bg: out.bg.clone(),
         fg: out.fg.clone(),

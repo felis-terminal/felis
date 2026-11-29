@@ -1,18 +1,19 @@
 use wgpu::{Adapter, Device, Features, Instance, Queue, Surface};
 
 use crate::{
-    RendererError, buffer_ring::UploadMode, new_instance, request_adapter, request_device,
-    warmup::Warmup,
+    RendererError, buffer_ring::UploadMode, glyph_cache::SheetRegistry, new_instance,
+    request_adapter, request_device, warmup::Warmup,
 };
 
 /// The device every [`crate::Renderer`] and target built from it draws
-/// on. Cloning shares the device.
+/// on, and the glyph sheets its renderers share. Cloning shares both.
 #[derive(Clone)]
 pub struct RenderContext {
     pub(crate) adapter: Adapter,
     pub(crate) device: Device,
     pub(crate) queue: Queue,
     pub(crate) upload_mode: UploadMode,
+    pub(crate) sheets: SheetRegistry,
 }
 
 impl RenderContext {
@@ -27,6 +28,7 @@ impl RenderContext {
             device,
             queue,
             upload_mode,
+            sheets: SheetRegistry::default(),
         }
     }
 

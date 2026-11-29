@@ -7,7 +7,7 @@ use felis_grid::{
 use felis_shaping::{Shaper, SizingKey};
 use proptest::prelude::*;
 
-use super::{ClusterGlyph, GlyphIndex, GridWalker, ShapeFrame, ShapedCell};
+use super::{AtlasView, ClusterGlyph, GlyphIndex, GridWalker, ShapeFrame, ShapedCell};
 use crate::test_support::stack;
 
 const CLUSTERS: [&str; 3] = ["e\u{301}", "\u{1F44D}\u{1F3FD}", "n\u{303}"];
@@ -161,10 +161,10 @@ impl Harness {
             frame,
         } = self;
         walker.walk(index, screen, shaper, features, frame);
-        if index.atlas_was_reset() {
+        if walker.atlas_was_reset(index) {
             walker.walk(index, screen, shaper, features, frame);
         }
-        let thrashed = index.atlas_was_reset();
+        let thrashed = walker.atlas_was_reset(index);
         index.drain_pending().for_each(drop);
 
         let mut fresh_index = GlyphIndex::new(stack(), 14.0, NonZeroU32::new(4096).unwrap());
@@ -173,11 +173,10 @@ impl Harness {
         prop_assert_eq!(resolved(frame), resolved(&fresh));
 
         if !thrashed {
-            let walked = index.walked.take();
-            GridWalker::default().walk(index, screen, shaper, features, &mut ShapeFrame::empty());
-            prop_assert!(!index.atlas_was_reset());
+            let mut check = GridWalker::default();
+            check.walk(index, screen, shaper, features, &mut ShapeFrame::empty());
+            prop_assert!(!check.atlas_was_reset(index));
             prop_assert_eq!(index.drain_pending().count(), 0);
-            index.walked = walked;
         }
         screen.clear_damage();
         Ok(())
@@ -248,4 +247,64 @@ fn rewalked_clusters_do_not_grow_the_pool_without_bound() {
         h.frame().unwrap();
     }
     assert!(h.frame.cluster_glyphs.len() <= 4096);
+}
+
+fn screen_of(rows: u16, cols: u16, text: &str) -> ScreenBuffer {
+    let mut grid = felis_grid::Grid::new(rows, cols);
+    felis_vt::Parser::new().advance(&mut grid, text.as_bytes());
+    let mut screen = grid.screen().clone();
+    screen.clear_damage();
+    screen
+}
+
+#[test]
+fn a_reset_of_a_shared_index_makes_each_walkers_next_walk_cover_every_row() {
+    let mut index = GlyphIndex::new(stack(), 14.0, NonZeroU32::new(4096).unwrap());
+    let mut shaper = Shaper::new();
+    let mine = screen_of(3, 8, "ab\r\ncd\r\nef");
+    let mut walker = GridWalker::default();
+    let mut frame = ShapeFrame::empty();
+    walker.walk(&mut index, &mine, &mut shaper, &[], &mut frame);
+    walker.walk(&mut index, &mine, &mut shaper, &[], &mut frame);
+    assert!(walker.rows.is_empty(), "nothing dirty, nothing reset");
+
+    let theirs = screen_of(1, 8, "xyz");
+    let mut other = GridWalker::default();
+    other.walk(
+        &mut index,
+        &theirs,
+        &mut shaper,
+        &[],
+        &mut ShapeFrame::empty(),
+    );
+    index.reset_atlas_full();
+    assert!(other.atlas_was_reset(&index));
+
+    walker.walk(&mut index, &mine, &mut shaper, &[], &mut frame);
+    assert_eq!(walker.rows, [0, 1, 2]);
+    let h = index.cell_metrics().height;
+    assert!(
+        "abcdef"
+            .chars()
+            .all(|c| index.slot(c, h, SizingKey::default()).is_some()),
+        "the full walk re-slots every glyph the reset dropped"
+    );
+}
+
+#[test]
+fn one_walkers_overlay_shapes_survive_anothers_trim() {
+    let mut index = GlyphIndex::new(stack(), 14.0, NonZeroU32::new(4096).unwrap());
+    let mut shaper = Shaper::new();
+    let mut mine = GridWalker::default();
+    mine.ensure_overlay_cluster(&mut index, &mut shaper, "e\u{301}");
+    let mut theirs = GridWalker::default();
+    let clusters = ('a'..='z')
+        .flat_map(|base| ('\u{300}'..='\u{30F}').map(move |mark| format!("{base}{mark}")))
+        .take(GridWalker::OVERLAY_CLUSTER_MAX + 1);
+    for cluster in clusters {
+        theirs.ensure_overlay_cluster(&mut index, &mut shaper, &cluster);
+    }
+    theirs.trim_overlay_clusters();
+    assert!(theirs.overlay_cluster("a\u{300}").is_none());
+    assert!(mine.overlay_cluster("e\u{301}").is_some());
 }

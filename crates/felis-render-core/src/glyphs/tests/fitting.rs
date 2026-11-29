@@ -236,7 +236,6 @@ fn a_fitted_cluster_is_measured_once() {
     let first = cluster_fit_px_at(&p, 0);
     p.index.cluster_fits.values_mut().for_each(|px| *px += 1);
     let mut frame = ShapeFrame::empty();
-    p.index.walked = None;
     GridWalker::default().walk(
         &mut p.index,
         p.grid.screen(),

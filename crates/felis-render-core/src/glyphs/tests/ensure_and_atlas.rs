@@ -3,10 +3,11 @@ use super::*;
 #[test]
 fn an_overlay_cluster_is_shaped_and_its_glyphs_primed() {
     let mut idx = GlyphIndex::new(stack(), 14.0, nz(256));
+    let mut walker = GridWalker::default();
     let mut shaper = Shaper::new();
-    assert!(idx.overlay_cluster("e\u{301}").is_none());
-    idx.ensure_overlay_cluster(&mut shaper, "e\u{301}");
-    let glyphs = idx.overlay_cluster("e\u{301}").expect("shaped").to_vec();
+    assert!(walker.overlay_cluster("e\u{301}").is_none());
+    walker.ensure_overlay_cluster(&mut idx, &mut shaper, "e\u{301}");
+    let glyphs = walker.overlay_cluster("e\u{301}").expect("shaped").to_vec();
     assert_ne!(glyphs.len(), 0);
     let h = idx.cell_metrics().height;
     let base = &glyphs[0];
@@ -20,22 +21,23 @@ fn an_overlay_cluster_is_shaped_and_its_glyphs_primed() {
 #[test]
 fn overlay_shapes_survive_the_frame_that_primed_them() {
     let mut idx = GlyphIndex::new(stack(), 14.0, nz(256));
+    let mut walker = GridWalker::default();
     let mut shaper = Shaper::new();
     let clusters: Vec<String> = ('a'..='z')
         .flat_map(|base| ('\u{300}'..='\u{30F}').map(move |mark| format!("{base}{mark}")))
-        .take(GlyphIndex::OVERLAY_CLUSTER_MAX + 50)
+        .take(GridWalker::OVERLAY_CLUSTER_MAX + 50)
         .collect();
-    idx.trim_overlay_clusters();
+    walker.trim_overlay_clusters();
     for cluster in &clusters {
-        idx.ensure_overlay_cluster(&mut shaper, cluster);
+        walker.ensure_overlay_cluster(&mut idx, &mut shaper, cluster);
     }
     assert!(
-        clusters.iter().all(|c| idx.overlay_cluster(c).is_some()),
+        clusters.iter().all(|c| walker.overlay_cluster(c).is_some()),
         "a label past the bound keeps every cluster for the frame it paints"
     );
-    idx.trim_overlay_clusters();
+    walker.trim_overlay_clusters();
     assert!(
-        idx.overlay_cluster(&clusters[0]).is_none(),
+        walker.overlay_cluster(&clusters[0]).is_none(),
         "bounded between frames"
     );
 }
@@ -274,22 +276,29 @@ fn an_overlay_char_that_overflows_after_the_walk_reports_the_reset() {
     let text = "uvwxyz";
     let mut screen = Grid::new(1, 8);
     Parser::new().advance(&mut screen, text.as_bytes());
-    idx.populate(screen.screen());
+    let mut walker = GridWalker::default();
+    walker.walk(
+        &mut idx,
+        screen.screen(),
+        &mut Shaper::new(),
+        &[],
+        &mut ShapeFrame::empty(),
+    );
     assert!(
-        !idx.atlas_was_reset(),
+        !walker.atlas_was_reset(&idx),
         "the walk of one short row must fit, isolating the overlay overflow",
     );
 
-    // Overlay text never goes through `populate`, so it primes on
-    // top of a finished walk exactly as `populate_chars` does.
+    // Overlay text never goes through the walk, so it primes on top
+    // of a finished walk exactly as `populate_chars` does.
     for c in '\u{a1}'..='\u{2ff}' {
-        if idx.atlas_was_reset() {
+        if walker.atlas_was_reset(&idx) {
             break;
         }
         idx.ensure(c, h, sk);
     }
     assert!(
-        idx.atlas_was_reset(),
+        walker.atlas_was_reset(&idx),
         "priming overlay text after the walk must report the reset",
     );
     assert!(
@@ -334,9 +343,11 @@ fn a_mid_walk_reset_is_reported_and_a_second_walk_reslots_the_grid() {
     let mut screen = Grid::new(1, 8);
     Parser::new().advance(&mut screen, text.as_bytes());
 
+    let resets = idx.atlas_resets();
     idx.populate(screen.screen());
-    assert!(
-        idx.atlas_was_reset(),
+    assert_ne!(
+        idx.atlas_resets(),
+        resets,
         "the pre-filled sheet must overflow during the walk",
     );
     assert!(
@@ -344,9 +355,11 @@ fn a_mid_walk_reset_is_reported_and_a_second_walk_reslots_the_grid() {
         "the glyphs primed before the reset lost their slots",
     );
 
+    let resets = idx.atlas_resets();
     idx.populate(screen.screen());
-    assert!(
-        !idx.atlas_was_reset(),
+    assert_eq!(
+        idx.atlas_resets(),
+        resets,
         "the reclaimed sheet holds the screen's own set in one walk",
     );
     for c in text.chars() {
