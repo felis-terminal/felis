@@ -362,6 +362,19 @@ A process with a mount namespace of its own (`PrivateTmp=` services, bwrap or fl
 in the host namespace and therefore binds the host's endpoint the launcher cannot then dial. The result is a host-side
 daemon the sandbox cannot see, visible to `felis doctor` from any ordinary shell.
 
+### A daemon shipped inside a client
+
+A client may carry the daemon in its own executable ([Build a client](../../how-to/build-a-client.md)), but the daemon
+it autospawns serves the default socket, and the client joins whatever daemon already answers there. That daemon serves
+the GUI and the CLI as well, so it must behave the same whichever executable started it; the terminfo entry travels
+inside the daemon binary for that reason ([terminal-identity.md](terminal-identity.md)).
+
+A private socket per bundling client is the rejected alternative. It looks like protection against version skew, but the
+skew it avoids is the one the handshake already settles: an exact major with a typed refusal, and the effective minor as
+a send-side contract ([ipc.md "Versioning"](../../reference/ipc.md#versioning)). What it costs is the shared daemon: its
+sessions do not exist for `felis sessions`, the GUI's session switcher, `felis ssh`, `window retarget`, or
+`felis daemon upgrade`.
+
 ### Crash recovery
 
 A controlled stop and a crash do not share a recovery story. A crash loses every session, because the daemon holds no

@@ -55,6 +55,8 @@ Task-oriented; one goal per page.
   wrong character: the JIS yen keycap, and where the modifier-combination fixes live.
 - [Report a bug](how-to/report-a-bug.md) — collect the environment a maintainer needs with `felis doctor report`, and
   what to attach beside it.
+- [Build a client on the felis crates](how-to/build-a-client.md) — attach to or drive sessions from your own Rust
+  program, and ship the daemon inside it without splitting the user's sessions.
 
 ## Reference
 
