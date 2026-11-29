@@ -16,7 +16,7 @@ use crate::connector::{
     connect_carrier, connect_carrier_armed,
 };
 use crate::roster::{RingKey, pick_exit_switch_target};
-use crate::spawn::SpawnConnectError;
+use crate::spawn::{DaemonCommand, SpawnConnectError};
 
 /// A window landing on a daemon is what spawns one, over either
 /// carrier: a launch and a retarget's landing both mean "hold this
@@ -130,7 +130,7 @@ impl DialError {
                 SpawnConnectError::Connect(source) | SpawnConnectError::Spawned(source) => {
                     source.is_transient()
                 }
-                SpawnConnectError::Spawn(_) => false,
+                SpawnConnectError::Spawn { .. } => false,
             },
             Self::NoLiveSession => false,
         }
@@ -181,7 +181,11 @@ async fn redial_session(
                                 source,
                             })?
                     }
-                    None => reconnector.dial_launch_armed(LANDING_REMOTE_SPAWN).await?,
+                    None => {
+                        reconnector
+                            .dial_launch_armed(LANDING_REMOTE_SPAWN, &DaemonCommand::installed())
+                            .await?
+                    }
                 };
                 let mut landed = land_on(conn, landing, DialIntent::Switch, offer).await?;
                 landed.conn.release_relay();
@@ -295,8 +299,9 @@ impl Reconnector {
     pub async fn dial_launch(
         &self,
         remote_spawn: RemoteSpawn,
+        daemon: &DaemonCommand,
     ) -> Result<CarrierConnection, DialError> {
-        let mut conn = self.dial_launch_armed(remote_spawn).await?;
+        let mut conn = self.dial_launch_armed(remote_spawn, daemon).await?;
         conn.release_relay();
         Ok(conn)
     }
@@ -304,9 +309,10 @@ impl Reconnector {
     async fn dial_launch_armed(
         &self,
         remote_spawn: RemoteSpawn,
+        daemon: &DaemonCommand,
     ) -> Result<CarrierConnection, DialError> {
         match self.carrier.local_socket() {
-            Some(socket) => crate::spawn::connect_or_spawn_daemon(&socket, self.offer)
+            Some(socket) => crate::spawn::connect_or_spawn_daemon(&socket, self.offer, daemon)
                 .await
                 .map_err(|source| DialError::SpawnDaemon {
                     socket: socket.display().to_string(),
@@ -749,7 +755,10 @@ mod tests {
 
         let no_binary = DialError::SpawnDaemon {
             socket: "/run/felis.sock".to_owned(),
-            source: SpawnConnectError::Spawn(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            source: SpawnConnectError::Spawn {
+                program: "felis-daemon".to_owned(),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            },
         };
         assert!(
             !no_binary.reconnect_retryable(),

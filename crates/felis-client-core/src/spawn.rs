@@ -1,5 +1,5 @@
 //! Daemon autospawn: connect to a daemon socket, spawning a
-//! `felis-daemon serve` child and retrying when none is up.
+//! [`DaemonCommand`] child and retrying when none is up.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -18,14 +18,68 @@ use felis_transport::retry::RetryPolicy;
 #[cfg(target_os = "linux")]
 mod systemd;
 
+/// What an autospawn runs, with `--socket <path>` appended: the
+/// installed `felis-daemon serve`, or a client's own executable routing
+/// a subcommand to the daemon's command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonCommand {
+    program: OsString,
+    args: Vec<OsString>,
+}
+
+impl DaemonCommand {
+    /// A program named without a directory is looked up on `PATH`. Name
+    /// it absolutely where that differs: a systemd hand-off runs it
+    /// under the user manager's `PATH`, not the caller's.
+    pub fn new(
+        program: impl Into<OsString>,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            args: args.into_iter().map(Into::into).collect(),
+        }
+    }
+
+    /// `felis-daemon serve`, beside this executable, else on `PATH`.
+    #[must_use]
+    pub fn installed() -> Self {
+        Self::new(daemon_program(), ["serve"])
+    }
+
+    /// The program named absolutely, for a runner whose `PATH` is not
+    /// this process's.
+    #[cfg(any(target_os = "linux", all(test, unix)))]
+    fn absolute_program(&self) -> Option<OsString> {
+        let program = Path::new(&self.program);
+        let found = if program.components().count() == 1 {
+            on_path(&self.program)?
+        } else {
+            program.to_path_buf()
+        };
+        if found.is_absolute() {
+            return Some(found.into_os_string());
+        }
+        // A relative `PATH` entry, too, names a directory under this
+        // process's cwd, not the manager's.
+        std::env::current_dir()
+            .ok()
+            .map(|dir| dir.join(found).into_os_string())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SpawnConnectError {
-    #[error("spawn felis-daemon (is it on PATH?): {0}")]
-    Spawn(#[source] std::io::Error),
+    #[error("spawn the daemon `{program}`: {source}")]
+    Spawn {
+        program: String,
+        #[source]
+        source: std::io::Error,
+    },
     /// The endpoint refused or failed the dial, and nothing was spawned.
     #[error(transparent)]
     Connect(#[from] ConnectError),
-    #[error("the auto-spawned felis-daemon did not answer")]
+    #[error("the auto-spawned daemon did not answer")]
     Spawned(#[source] ConnectError),
 }
 
@@ -35,6 +89,7 @@ pub enum SpawnConnectError {
 pub async fn connect_or_spawn_daemon(
     socket: &Path,
     offer: Offer,
+    daemon: &DaemonCommand,
 ) -> Result<CarrierConnection, SpawnConnectError> {
     match connect_carrier(Carrier::Local(socket.into()), offer, RemoteSpawn::Allow).await {
         Ok(c) => return Ok(c),
@@ -45,14 +100,17 @@ pub async fn connect_or_spawn_daemon(
         Err(err) if !err.may_be_a_cold_socket() => return Err(err.into()),
         Err(_) => {}
     }
-    info!(socket = %socket.display(), "daemon socket unreachable; auto-spawning felis-daemon");
+    info!(socket = %socket.display(), "daemon socket unreachable; auto-spawning the daemon");
     #[cfg(target_os = "linux")]
-    match hand_off_to_user_manager(socket, offer).await {
+    match hand_off_to_user_manager(socket, offer, daemon).await {
         HandOff::Connected(connection) => return Ok(*connection),
         HandOff::Undialable(err) => return Err(SpawnConnectError::Spawned(err)),
         HandOff::Fork => {}
     }
-    spawn_daemon_child(socket).map_err(SpawnConnectError::Spawn)?;
+    spawn_daemon_child(daemon, socket).map_err(|source| SpawnConnectError::Spawn {
+        program: daemon.program.to_string_lossy().into_owned(),
+        source,
+    })?;
     connect_carrier_with_retry(
         Carrier::Local(socket.into()),
         offer,
@@ -63,8 +121,8 @@ pub async fn connect_or_spawn_daemon(
 }
 
 /// The child is not killed on this binary's exit; it outlives the window.
-fn spawn_daemon_child(socket: &Path) -> std::io::Result<()> {
-    daemon_command(&daemon_program(), socket).spawn()?;
+fn spawn_daemon_child(daemon: &DaemonCommand, socket: &Path) -> std::io::Result<()> {
+    daemon_command(daemon, socket).spawn()?;
     Ok(())
 }
 
@@ -95,16 +153,17 @@ fn sibling_daemon() -> Option<PathBuf> {
         .filter(|sibling| sibling.is_file())
 }
 
-fn daemon_command(program: &OsStr, socket: &Path) -> std::process::Command {
+fn daemon_command(daemon: &DaemonCommand, socket: &Path) -> std::process::Command {
     use std::process::{Command, Stdio};
-    let mut command = Command::new(program);
+    let mut command = Command::new(&daemon.program);
     // An inherited stderr would leave the reparented daemon writing to a
     // pipe the caller closed: every log event hits `EPIPE`, and the
     // subscriber's error path `eprintln!`s onto the same broken stderr,
     // panicking inside the panic hook. The daemon's log-file tee
     // (`felis-transport::logging::open_log_file`) keeps every line.
     command
-        .args(["serve", "--socket"])
+        .args(&daemon.args)
+        .arg("--socket")
         .arg(socket)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -150,13 +209,11 @@ enum HandOff {
 }
 
 #[cfg(target_os = "linux")]
-async fn hand_off_to_user_manager(socket: &Path, offer: Offer) -> HandOff {
-    // The manager's PATH is not the launcher's, so the daemon the fork
-    // would have found by name has to be named absolutely here.
-    let Some(program) = installed_daemon().map(OsString::from) else {
+async fn hand_off_to_user_manager(socket: &Path, offer: Offer, daemon: &DaemonCommand) -> HandOff {
+    let Some(program) = daemon.absolute_program() else {
         return HandOff::Fork;
     };
-    let Some(hand_off) = systemd::HandOff::production(program) else {
+    let Some(hand_off) = systemd::HandOff::production(program, daemon.args.clone()) else {
         return HandOff::Fork;
     };
     match ask_user_manager(&hand_off, socket, offer).await {
@@ -251,9 +308,12 @@ async fn connect_managed(
 }
 
 fn daemon_on_path() -> Option<PathBuf> {
-    let name = daemon_name();
+    on_path(OsStr::new(&daemon_name()))
+}
+
+fn on_path(name: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(&name))
+        .map(|dir| dir.join(name))
         .find(|candidate| candidate.is_file())
 }
 
@@ -270,10 +330,50 @@ mod tests {
     #[cfg(feature = "daemon-tests")]
     use crate::test_support::serve_bound;
 
+    /// A bundling client's subcommand runs with the socket after it.
+    #[test]
+    fn the_forked_daemon_runs_the_command_with_the_socket_appended() {
+        let command = daemon_command(
+            &DaemonCommand::new("/opt/app/bin/app", ["internal", "daemon", "serve"]),
+            Path::new("/tmp/felis.1000/daemon.sock"),
+        );
+        assert_eq!(command.get_program(), "/opt/app/bin/app");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "internal",
+                "daemon",
+                "serve",
+                "--socket",
+                "/tmp/felis.1000/daemon.sock"
+            ],
+        );
+    }
+
+    /// The user manager's `PATH` is not the launcher's, so the hand-off
+    /// names the program absolutely or not at all.
+    #[test]
+    fn a_hand_off_names_the_daemon_program_absolutely() {
+        let absolute = DaemonCommand::new("/opt/app/bin/app", ["serve"]);
+        assert_eq!(
+            absolute.absolute_program(),
+            Some(OsString::from("/opt/app/bin/app"))
+        );
+
+        let relative = DaemonCommand::new("bin/app", ["serve"]);
+        assert_eq!(
+            relative.absolute_program(),
+            Some(std::env::current_dir().unwrap().join("bin/app").into())
+        );
+
+        let missing = DaemonCommand::new("felis-no-such-daemon", ["serve"]);
+        assert_eq!(missing.absolute_program(), None);
+    }
+
     #[test]
     fn the_forked_daemon_is_not_handed_the_launchers_readiness_endpoint() {
         let command = daemon_command(
-            OsStr::new("felis-daemon"),
+            &DaemonCommand::new("felis-daemon", ["serve"]),
             Path::new("/run/user/1000/felis/daemon.sock"),
         );
         assert!(
@@ -292,7 +392,8 @@ mod tests {
         std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let mut child = daemon_command(program.as_os_str(), &tmp.path().join("daemon.sock"))
+        let daemon = DaemonCommand::new(&program, ["serve"]);
+        let mut child = daemon_command(&daemon, &tmp.path().join("daemon.sock"))
             .spawn()
             .unwrap();
         let pid = rustix::process::Pid::from_child(&child);
@@ -380,6 +481,7 @@ mod tests {
                 cgroup: cgroup.to_owned(),
                 uid: 1000,
                 program: OsString::from("/nowhere/felis-daemon"),
+                args: vec!["serve".into()],
                 helper_budget: Duration::from_secs(5),
                 start_budget: Duration::from_secs(5),
                 boot: brisk(),
@@ -637,7 +739,7 @@ mod tests {
         });
 
         let started = std::time::Instant::now();
-        let err = connect_or_spawn_daemon(&path, Offer::ops())
+        let err = connect_or_spawn_daemon(&path, Offer::ops(), &DaemonCommand::installed())
             .await
             .err()
             .expect("a refusing daemon must not be autospawned over");
@@ -673,7 +775,7 @@ mod tests {
         }
         let path = closed.join("daemon.sock");
 
-        let err = connect_or_spawn_daemon(&path, Offer::ops())
+        let err = connect_or_spawn_daemon(&path, Offer::ops(), &DaemonCommand::installed())
             .await
             .err()
             .expect("an endpoint that cannot be dialed is not a free one");
@@ -693,7 +795,7 @@ mod tests {
         let tmp = private_dir();
         let path = tmp.path().join("a".repeat(200));
 
-        let err = connect_or_spawn_daemon(&path, Offer::ops())
+        let err = connect_or_spawn_daemon(&path, Offer::ops(), &DaemonCommand::installed())
             .await
             .err()
             .expect("a path no socket can carry is not a free endpoint");
@@ -866,12 +968,12 @@ mod tests {
             default_session_factory(),
         );
 
-        let held = connect_or_spawn_daemon(&path, Offer::ops())
+        let held = connect_or_spawn_daemon(&path, Offer::ops(), &DaemonCommand::installed())
             .await
             .expect("the first dial takes the daemon's only permit");
 
         let started = std::time::Instant::now();
-        let err = connect_or_spawn_daemon(&path, Offer::ops())
+        let err = connect_or_spawn_daemon(&path, Offer::ops(), &DaemonCommand::installed())
             .await
             .err()
             .expect("a full daemon must not be autospawned over");

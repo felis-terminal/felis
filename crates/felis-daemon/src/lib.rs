@@ -17,6 +17,7 @@ use crate::pool::ParseCore;
 pub mod agent;
 #[doc(hidden)]
 pub mod child_env;
+pub mod cli;
 #[doc(hidden)]
 pub mod foreground;
 #[doc(hidden)]

@@ -1047,7 +1047,10 @@ fn run_client(
     mode: AttachMode,
     reconnector: Reconnector,
 ) -> Result<ExitCode> {
-    let mut connection = runtime.block_on(reconnector.dial_launch(LANDING_REMOTE_SPAWN))?;
+    let mut connection = runtime.block_on(reconnector.dial_launch(
+        LANDING_REMOTE_SPAWN,
+        &felis_client_core::DaemonCommand::installed(),
+    ))?;
     let attach = runtime
         .block_on(attach_for_mode(&mut connection, mode))
         .context("attach session on daemon")?;

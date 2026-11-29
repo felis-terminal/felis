@@ -30,6 +30,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   `Connection`: `resolve` a prefix, build a `SendPlan` of payload, chords and mouse events checked against the daemon's
   limits, `send` it or `send_and_wait` for the command it starts, `capture` a session's rows and `search` them, each
   with typed results and errors.
+- **Library**: `felis-client-core`'s `connect_or_spawn_daemon` and `Reconnector::dial_launch` take the `DaemonCommand`
+  an autospawn runs; `DaemonCommand::installed()` is the `felis-daemon serve` they ran before. `felis-daemon`'s
+  `cli::run_from` runs the daemon's command line from an argv, so a client that ships one executable can route a
+  subcommand of its own to the daemon and name it in its `DaemonCommand`.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
 
