@@ -1,0 +1,14 @@
+{
+  "id": 13,
+  "stream": {
+    "kinds": [
+      "lifecycle",
+      "program_status",
+      "prompt",
+      "meta"
+    ],
+    "session": "0123456789abcdef0123456789abcdef",
+    "stream": "notifications"
+  },
+  "type": "open"
+}

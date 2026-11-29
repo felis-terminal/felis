@@ -6,9 +6,9 @@ use felis_protocol::{
     ConnectionMode, MessageKind, codec,
     frame::{DEFAULT_MAX_BODY, Frame},
     messages::{
-        ConnToClientMsg, Correlation, OpsToClientMsg, OpsToDaemonMsg, RefusalReason, RegionSource,
-        RegionToClientMsg, RequestId, SearchOptions, SearchSource, SearchToClientMsg, SessionInfo,
-        SpawnArgs, StreamId,
+        ConnToClientMsg, Correlation, ObserverKind, OpsToClientMsg, OpsToDaemonMsg, RefusalReason,
+        RegionSource, RegionToClientMsg, RequestId, SearchOptions, SearchSource, SearchToClientMsg,
+        SessionInfo, SpawnArgs, StreamId,
     },
 };
 use felis_transport::{FrameReader, FrameWriter, MAX_OUTSTANDING_STREAMS, TransportError};
@@ -272,6 +272,27 @@ async fn an_observer_takes_one_subscription_and_no_session_streams() {
         handle.subscribe_notifications(None).await,
         Err(ConnectError::Driver(_))
     ));
+}
+
+#[tokio::test]
+async fn observer_kinds_a_daemon_predates_are_refused_before_anything_is_written() {
+    let (client, _peer) = tokio::io::duplex(64 * 1024);
+    let (read, write) = tokio::io::split(client);
+    let handle = Connection::from_halves(
+        FrameReader::new(read),
+        FrameWriter::new(write, 0),
+        ConnectionMode::Observer,
+    )
+    .into_correlated(4)
+    .unwrap();
+
+    assert!(matches!(
+        handle
+            .subscribe_observer(None, vec![ObserverKind::Lifecycle])
+            .await,
+        Err(ConnectError::MinorTooOld { .. })
+    ));
+    let _events = handle.subscribe_observer(None, vec![]).await.unwrap();
 }
 
 #[tokio::test]

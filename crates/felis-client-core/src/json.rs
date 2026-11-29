@@ -68,11 +68,12 @@ pub use input::{
     PromptJumpJson,
 };
 pub use protocol::{
-    AttachTarget, ByteSpanJson, CaptureRowJson, ClientHello, ClientMessage, ColSpanJson,
+    Agreed, AttachTarget, ByteSpanJson, CaptureRowJson, ClientHello, ClientMessage, ColSpanJson,
     CorrelationId, DaemonRequest, ErrorKind, ErrorObject, FramingError, Item, Ledger,
-    NotificationJson, OpResult, Open, RegionSourceJson, Request, SUPPORTED_VERSIONS,
-    SearchMatchJson, SearchSourceJson, SendStepJson, ServerHello, ServerMessage, SessionRow,
-    StreamKind, UrgencyJson, negotiate,
+    NotificationJson, ObserverKindJson, OpResult, Open, RegionSourceJson, Request, SUPPORTED_MINOR,
+    SUPPORTED_VERSIONS, SearchMatchJson, SearchSourceJson, SendStepJson, ServerHello,
+    ServerMessage, SessionFieldJson, SessionRow, StreamKind, UrgencyJson, VersionMinor, negotiate,
+    observer_kinds,
 };
 pub use session::{
     AttachmentObject, LastNotificationObject, ListResult, ProgramStatusObject, SessionObject,

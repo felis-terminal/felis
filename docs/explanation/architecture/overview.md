@@ -585,11 +585,18 @@ protocol refuses what it cannot represent: a reserved bit in a bitmap is an erro
 which would otherwise re-encode as a different frame.
 
 The version is negotiated rather than fixed in band. A browser view is deployed apart from the relay feeding it, so a
-writer cannot assume what its reader knows; with a negotiated version a newer relay writes only what an older view
-agreed to, which makes a new message or variant a cheap version rather than a break. Inside a version only an optional
-field may be added, so the reader that negotiated it never meets a shape it cannot read. A rule fixed in band with no
-negotiation would protect the reader equally, but it cannot tell an old view from a new one, so every addition would
-cost every view a migration.
+writer cannot assume what its reader knows; with a negotiated version and minor a newer relay writes only what an older
+view agreed to, so the reader never meets a shape it cannot read. A rule fixed in band with no negotiation would protect
+the reader equally, but it cannot tell an old view from a new one, so every addition would cost every view a migration.
+
+The negotiation has the daemon wire's two tiers ([ipc.md](ipc.md) "The minor is a send-side contract"): a version for a
+break, and under it a minor for an addition. A version per addition was the alternative, and it prices an addition as a
+break: a second schema document, DTOs scoped per version, and a relay branching its output per version, all for a change
+an older peer can be kept from ever seeing. A set of named features was rejected because every combination is a peer
+someone must test; a minor is one ordered number. Offering a new item only to a client that sent a new request field,
+with no negotiation, fails at the field: an older writer ignores a property it does not know, which is the very rule
+that lets optional fields grow, so it would answer a narrower stream as if it had agreed. That is why the minor binds
+the client's sends as well as the writer's.
 
 The row DTO sits in `felis-grid` beside the row codec while the rest of the protocol sits in `felis-client-core`: the
 row needs the codec to recode a packed row, and `felis-protocol` is deliberately opaque to the per-cell layout; the rest

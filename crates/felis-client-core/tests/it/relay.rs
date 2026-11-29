@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use felis_client_core::connector::RemoteSpawn;
 use felis_client_core::json::{
-    AttachTarget, Base64, ErrorKind, ImageJson, ImageTargetJson, InputJson, Item, OpResult, Open,
-    RegionSourceJson, Request, SearchSourceJson, SendStepJson, SessionId, SpawnArgsJson,
-    session_id_hex,
+    AttachTarget, Base64, ErrorKind, ImageJson, ImageTargetJson, InputJson, Item, ObserverKindJson,
+    OpResult, Open, RegionSourceJson, Request, SearchSourceJson, SendStepJson, SessionId,
+    SpawnArgsJson, session_id_hex,
 };
 use felis_client_core::relay::{InputError, Relay, RelayConfig, RelayStream, StreamMessage, Theme};
 use felis_client_core::{Carrier, DEFAULT_STREAM_BUFFER};
@@ -136,6 +136,43 @@ async fn until_detached(relay: &Relay, session: SessionId) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_notifications_stream_carries_the_kinds_it_asked_for() {
+    let tmp = private_dir();
+    let relay = relay_on(&daemon(&tmp), Theme::default()).await;
+    let mut events = relay
+        .open(Open::Notifications {
+            session: None,
+            kinds: Some(vec![ObserverKindJson::Lifecycle, ObserverKindJson::Prompt]),
+        })
+        .await
+        .unwrap();
+    let session = create(&relay, "printf '\\033]133;D;3\\007'; exec sleep 600").await;
+    let mut seen = Vec::new();
+    let mut until = async |want: Item| {
+        while !seen.contains(&want) {
+            match timeout(PATIENCE, events.next()).await.unwrap() {
+                StreamMessage::Item(item) => seen.push(item),
+                other => panic!("{other:?} before {want:?}; saw {seen:?}"),
+            }
+        }
+    };
+    until(Item::Added {
+        session_id: session,
+    })
+    .await;
+    until(Item::CommandFinished {
+        session_id: session,
+        exit_code: Some(3),
+    })
+    .await;
+    relay.request(Request::Kill { session }).await.unwrap();
+    until(Item::Removed {
+        session_id: session,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_and_streams_answer_through_the_relay() {
     let tmp = private_dir();
     let relay = relay_on(&daemon(&tmp), Theme::default()).await;
@@ -149,6 +186,7 @@ async fn requests_and_streams_answer_through_the_relay() {
     let mut notifications = relay
         .open(Open::Notifications {
             session: Some(session),
+            kinds: None,
         })
         .await
         .unwrap();

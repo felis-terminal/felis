@@ -156,7 +156,8 @@ below), which drives one window, one keystroke and one rendered frame.
 The committed JSON Schema documents (the CLI bundle, [cli.md](cli.md) "JSON Schema"; the config schema; the JSON
 protocol, [json-protocol.md](json-protocol.md)) are generated from the serde types under each crate's `schema` feature.
 `just schema` rewrites them; without `UPDATE_SCHEMA` the same tests assert byte equality, and CI's `--all-features` run
-is where that assertion fires. No published JSON protocol object may forbid additional properties; a test enforces it.
+is where that assertion fires. No published JSON protocol object may forbid additional properties; a test enforces it,
+and another holds the schema's `x-felis-minor` marks to what `json::Ledger` admits at each minor.
 
 The CLI bundle is validated against the objects the CLI test suites really parse, and must reject the fixtures under
 `crates/felis-cli/tests/fixtures/schema-invalid/`. The golden JSON protocol messages carry what a schema cannot state;

@@ -20,23 +20,37 @@ Every message is one JSON object whose `type` names it. The published schema is
 
 ## Version negotiation
 
-The client's first message offers every version it reads; the writer answers with the highest one both share, or refuses
-and sends nothing more:
+The client's first message offers every version it reads and, in `minors`, the highest minor it reads under each; the
+writer answers with the highest version both share and the lower of the two minors under it, or refuses and sends
+nothing more:
 
 ```json
-{ "type": "hello", "versions": [1] }
-{ "type": "welcome", "version": 1 }
+{ "type": "hello", "versions": [1], "minors": [{ "version": 1, "minor": 1 }] }
+{ "type": "welcome", "version": 1, "minor": 1 }
 { "type": "refused", "versions": [1], "message": "..." }
 ```
 
-`refused.versions` lists what the writer speaks. These three messages keep their shape in every version, so either side
-reads them before a version is agreed. Every later message is spelled as the agreed version names it, and a writer sends
-nothing that version does not name.
+An offered version `minors` does not name is offered at minor 0, and one it names twice at the lower minor. A `welcome`
+without `minor` agrees on minor 0. `refused.versions` lists what the writer speaks. These three messages keep their
+shape in every version, so either side reads them before a version is agreed.
 
-**Compatibility within a version.** Inside a version the only change a writer may make is adding an optional object
-field. A reader ignores every property the schema does not name, and no object the schema publishes is closed.
-Everything else is a new version: a new message, variant, item or enum value, a rename, a retype, or a field that
-becomes required.
+**Version.** A version names the schema. A rename, a retype, a changed meaning, or a field that becomes required is a
+new version, with a schema document of its own.
+
+**Minor.** A minor names an additive revision of its version: a new message, variant, item, enum value, or a request
+field an older writer would ignore and answer differently. The agreed minor binds both directions: neither side sends
+what it does not define, so an older peer never meets one, and a reader refuses a message, variant or value the schema
+does not name. `json::Ledger`, built from the agreed `welcome`, refuses such a message on either side, and each side
+runs every message through it before sending.
+
+**Optional fields.** A field whose absence an older reader handles correctly may be added at any minor and goes to every
+peer. A reader ignores every property the schema does not name, and no object the schema publishes is closed.
+
+The schema is one document per version; a subschema a minor added carries `x-felis-minor` with that minor.
+
+| Minor | Adds                                                                                                                              | An older peer                             |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| 1     | `notifications.kinds`; the `added`, `exited`, `removed`, `program_status`, `prompt_shown`, `command_finished` and `changed` items | sends no `kinds` and is sent no such item |
 
 The top-level key `host` on `request` and `open` is never named by any version: an embedder that routes one connection
 to several daemons may carry it there, and strips it before the message reaches a relay.
@@ -94,12 +108,18 @@ order. `args` takes the daemon's spawn arguments, each key optional: `command`, 
 | `wait`          | `session`, `steps` (may be empty)                         | `sent`, then `mark`                 | `Ops::SendAndWait`           |
 | `search`        | `session`, `query`, `regex`, `case_insensitive`, `source` | `match`, newest line first          | `Search::Query`              |
 | `capture`       | `session`, `source`, `ansi`, `max_rows`                   | `row`, oldest first                 | `Region::Rows`               |
-| `notifications` | `session` (optional filter)                               | `notification`, with `lag`          | `Notify::Subscribe`          |
+| `notifications` | `session` (optional filter), `kinds`                      | per `kinds`, with `lag`             | `Notify::Subscribe`          |
 
 An `attach` stream's first item is `attached` whichever way it opened, carrying the session row and `minor`, the daemon
 wire minor the stream speaks ([ipc.md](ipc.md) "Versioning"). A `create` whose stream cannot start leaves no session
 behind. The client sends input on the stream's id; ending the stream detaches. Input has no reply: a writer drops an
 input it refuses (malformed, past a wire limit, or newer than the daemon wire minor), and the stream goes on.
+
+A `notifications` stream's `kinds` lists any of `notification`, `lifecycle`, `program_status`, `prompt` and `meta`;
+absent, it is `notification` alone; it is never `null`, and an empty list is `invalid_request`. Each kind's items are
+the `felis sessions events` items ([cli.md](cli.md#verb-details) "Verb details"), tagged by `item` rather than `type`,
+with the same keys; `changed.fields` names `tags`, `title`, `cwd` or `attachments`. A kind other than `notification`
+against a daemon whose wire minor predates it ends the open `unsupported`.
 
 `grid`, `image` and `input` carry a frame of the matching wire family as a dedicated object tagged by `type`, one per
 variant (`row_delta`, `cursor_state`, `placement`, `key`, `paste`, `resize`, `next_grid_frame` and the rest, as the
@@ -153,9 +173,11 @@ counting the items already read. A `send` is canceled by dropping its request, w
   is the embedder's.
 - **`search`, `capture`.** A consumer that falls past the stream's byte budget ends the stream `lagged`
   ([ipc.md](ipc.md) "A shared correlated connection"); the relay sets no item bound.
-- **`notifications`.** A consumer that falls behind loses notifications, each counted in a `lag` before the next item or
-  once it has read the rest. If the relay itself falls behind the observer, the subscription ends and so does the
-  stream, `lagged`, after what was queued; the relay does not subscribe again.
+- **`notifications`.** An item other than `notification` is a hint to re-read the session row with `list` or `info`, and
+  a `lag` means the roster must be read again ([ipc.md](ipc.md) "Notify (kind = 7)"). A consumer that falls behind loses
+  items, each counted in a `lag` before the next item or once it has read the rest. If the relay itself falls behind the
+  observer, the subscription ends and so does the stream, `lagged`, after what was queued; the relay does not subscribe
+  again.
 
 ## Values
 

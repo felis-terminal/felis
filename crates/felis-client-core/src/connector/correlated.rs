@@ -13,9 +13,10 @@ use felis_protocol::{
     frame::{DEFAULT_MAX_BODY, FrameError, HEADER_LEN},
     messages::{
         ConnToClientMsg, ConnToDaemonMsg, Correlation, Directed, InfoOutcome, NotifyToClientMsg,
-        NotifyToDaemonMsg, OpsToClientMsg, RefusalReason, RegionSource, RegionToClientMsg,
-        RegionToDaemonMsg, RequestId, ResolvedId, SearchOptions, SearchSource, SearchToClientMsg,
-        SearchToDaemonMsg, SessionInfo, SpawnArgs, StreamErrorReason, StreamId, Subject,
+        NotifyToDaemonMsg, ObserverKind, OpsToClientMsg, RefusalReason, RegionSource,
+        RegionToClientMsg, RegionToDaemonMsg, RequestId, ResolvedId, SearchOptions, SearchSource,
+        SearchToClientMsg, SearchToDaemonMsg, SessionInfo, SpawnArgs, StreamErrorReason, StreamId,
+        Subject,
     },
     minor::MinorGated,
 };
@@ -885,12 +886,25 @@ impl CorrelatedHandle {
         &self,
         session_prefix: Option<String>,
     ) -> Result<StreamReceiver<NotifyToClientMsg>, ConnectError> {
+        self.subscribe_observer(session_prefix, Vec::new()).await
+    }
+
+    /// As [`Self::subscribe_notifications`], to `kinds`; empty is
+    /// notifications alone.
+    ///
+    /// # Errors
+    /// [`ConnectError::MinorTooOld`] for `kinds` the daemon predates.
+    pub async fn subscribe_observer(
+        &self,
+        session_prefix: Option<String>,
+        kinds: Vec<ObserverKind>,
+    ) -> Result<StreamReceiver<NotifyToClientMsg>, ConnectError> {
         self.open(
             ConnectionMode::Observer,
             OpenFrom::Setup,
             &NotifyToDaemonMsg::Subscribe {
                 session_prefix,
-                kinds: Vec::new(),
+                kinds,
             },
         )
         .await

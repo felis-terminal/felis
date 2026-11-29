@@ -31,8 +31,8 @@ use crate::connector::{
 };
 use crate::json::{
     AttachTarget, CaptureRowJson, CorrelationId, DtoError, ErrorKind, ErrorObject, GridJson,
-    ImageJson, InputJson, Item, NotificationJson, OpResult, Open, Request, SendStepJson,
-    ServerMessage, SessionId, SessionRef, SessionRow, TagResult, session_id_hex,
+    ImageJson, InputJson, Item, ObserverKindJson, OpResult, Open, Request, SendStepJson,
+    ServerMessage, SessionId, SessionRef, SessionRow, TagResult, observer_kinds, session_id_hex,
 };
 
 /// Attach items read ahead of a consumer: the daemon's subscriber
@@ -257,7 +257,9 @@ impl Relay {
                     exit_code: None,
                 }))
             }
-            Open::Notifications { session } => self.open_notifications(session).await,
+            Open::Notifications { session, kinds } => {
+                self.open_notifications(session, kinds.as_deref()).await
+            }
         }
     }
 
@@ -338,14 +340,17 @@ impl Relay {
     async fn open_notifications(
         &self,
         session: Option<SessionId>,
+        kinds: Option<&[ObserverKindJson]>,
     ) -> Result<RelayStream, ErrorObject> {
+        let kinds = observer_kinds(kinds)
+            .map_err(|err| ErrorObject::new(ErrorKind::InvalidRequest, err.to_string()))?;
         let observer = self
             .dial(Offer::observer())
             .await?
             .into_correlated(DEFAULT_STREAM_BUFFER)
             .map_err(|e| connect_error(&e))?;
         let items = observer
-            .subscribe_notifications(session.map(|id| session_id_hex(id.0)))
+            .subscribe_observer(session.map(|id| session_id_hex(id.0)), kinds)
             .await
             .map_err(|e| connect_error(&e))?;
         let queue = Arc::new(Lossy::new(DEFAULT_STREAM_BUFFER));
@@ -854,8 +859,8 @@ async fn forward_notifications(mut items: StreamReceiver<NotifyToClientMsg>, que
         match items.next().await {
             StreamEvent::Item(NotifyToClientMsg::Lagged { missed }) => queue.lag(missed),
             StreamEvent::Item(NotifyToClientMsg::Subscribed { .. }) => {}
-            StreamEvent::Item(event) => match NotificationJson::try_from(event) {
-                Ok(notification) => queue.push(Item::Notification(notification)),
+            StreamEvent::Item(event) => match Item::try_from(event) {
+                Ok(item) => queue.push(item),
                 Err(err) => return queue.finish(Out::Error(internal(err))),
             },
             StreamEvent::End(end) => return queue.finish(stream_end(end, None)),

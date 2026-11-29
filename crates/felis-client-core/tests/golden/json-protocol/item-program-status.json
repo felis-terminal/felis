@@ -1,0 +1,16 @@
+{
+  "id": 13,
+  "item": {
+    "item": "program_status",
+    "records": [
+      {
+        "app": "claude",
+        "id": "",
+        "progress": 40,
+        "state": "working"
+      }
+    ],
+    "session_id": "0123456789abcdef0123456789abcdef"
+  },
+  "type": "item"
+}
