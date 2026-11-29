@@ -1,14 +1,13 @@
 //! `App` inherent methods.
 
 use super::{
-    Action, ActivationTarget, App, AppEvent, CarrierReader, CarrierWriter, ClipboardScope,
-    ConnToDaemonMsg, Correlation, DEFAULT_FONT_SIZE_LOGICAL_PX, DragState, FrameReader,
-    FrameWriter, GridPos, ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing,
+    Action, ActivationTarget, App, AppEvent, ClipboardScope, DEFAULT_FONT_SIZE_LOGICAL_PX,
+    DragState, GridPos, ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing,
     Modifiers, MouseAction, MouseButton, MouseEvent, MouseState, Offer, OutgoingFrame,
     PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer,
     SearchDirection, SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi,
-    SearchUiMode, Selection, SessionInfo, SessionToDaemonMsg, SharedDriver, SwitchState, Theme,
-    TrailRecord, TrailState, ViewportPosition, activation_target, codec, compose_window_title,
+    SearchUiMode, Selection, SessionInfo, SessionToDaemonMsg, SwitchState, Theme, TrailRecord,
+    TrailState, ViewportPosition, activation_target, codec, compose_window_title,
     composed_row_for_line, config, configured_font_size_logical_px, cursor_trail, error,
     font_features_differ, font_settings_differ, font_stack_inputs_differ, info, keymap_adapter,
     launch_args, live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
@@ -23,7 +22,9 @@ use felis_client_core::pipe::write_region_file;
 use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
 use felis_client_core::roster::RingKey;
 use felis_client_core::viewport::{ViewportIntent, step_request};
-use felis_client_core::{FontSizeStep, NamedKey, PipeRegionSource, PipeTarget};
+use felis_client_core::{
+    FontSizeStep, NamedKey, OpenFrom, PipeRegionSource, PipeTarget, SendError,
+};
 use felis_render_core::layout::{cell_at, cell_rect_px, report_pixel};
 
 impl App {
@@ -872,11 +873,9 @@ impl App {
         let Some(stream_id) = self.search.stream.take() else {
             return;
         };
-        self.driver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .cancel_stream(stream_id);
-        self.send_control(&ConnToDaemonMsg::Cancel { stream_id });
+        if let Some(outgoing) = self.outgoing.as_ref() {
+            self.report_send_failure(outgoing.cancel_stream(stream_id));
+        }
     }
 
     /// `true` when the search bar consumed the key.
@@ -1012,24 +1011,18 @@ impl App {
             source: felis_client_core::protocol::SearchSource::Scrollback,
             session: None,
         };
-        // Checked before `open_stream` rather than at send: opening advances
-        // the client's stream counter, so a dropped frame desynchronizes stream
-        // IDs and causes subsequent operations (or an Escape `Cancel`) to drop
-        // the connection on correlation faults.
-        if let Err(err) = codec::WireCodec::validate(&msg) {
-            refuse_search(&mut self.search, err.to_string());
-            self.redraw.request();
+        let Some(outgoing) = self.outgoing.as_ref() else {
             return;
-        }
-        let opened = self
-            .driver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .open_stream();
-        let stream_id = match opened {
+        };
+        let stream_id = match outgoing.open_stream(&msg, OpenFrom::Attached) {
             Ok(stream_id) => stream_id,
+            Err(SendError::Invalid(err)) => {
+                refuse_search(&mut self.search, err.to_string());
+                self.redraw.request();
+                return;
+            }
             Err(err) => {
-                tracing::warn!(?err, "search: no stream id left on this connection");
+                self.report_send_failure(Err(err));
                 return;
             }
         };
@@ -1039,7 +1032,6 @@ impl App {
         self.search.error = None;
         self.search.mode = SearchUiMode::Active;
         self.search.stream = Some(stream_id);
-        self.send_control_correlated(&msg, Correlation::stream(stream_id));
         self.redraw.request();
     }
 
@@ -1175,27 +1167,20 @@ impl App {
         };
         // The daemon ends the connection on a `Region::Request` that
         // names no id.
-        let issued = self
-            .driver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .issue_request();
-        let request = match issued {
-            Ok(request) => request,
-            Err(err) => {
-                tracing::warn!(?err, "pipe: no request id left on this connection");
-                return;
-            }
+        let Some(outgoing) = self.outgoing.as_ref() else {
+            return;
         };
+        let sent = outgoing.request(&RegionToDaemonMsg::Request {
+            source: wire_source,
+            ansi,
+            session: None,
+        });
+        if let Err(err) = sent {
+            tracing::warn!(%err, "pipe: the region request was not sent");
+            self.report_send_failure(Err(err));
+            return;
+        }
         self.pipe_state = PipeState::Awaiting { target, viewport };
-        self.send_control_correlated(
-            &RegionToDaemonMsg::Request {
-                source: wire_source,
-                ansi,
-                session: None,
-            },
-            Correlation::request(request),
-        );
     }
 
     /// The sources [`PipeRegionSource::wire_source`] leaves to the client.
@@ -1398,9 +1383,7 @@ impl App {
     /// on the active writer, drop prior channels, and install the new.
     pub(crate) fn install_new_session(
         &mut self,
-        reader: FrameReader<CarrierReader>,
-        writer: FrameWriter<CarrierWriter>,
-        driver: SharedDriver,
+        (reader, outbox, writer): crate::Link,
         attach: &SessionInfo,
         pull_enabled: bool,
     ) {
@@ -1411,7 +1394,7 @@ impl App {
         // The generation bump is what holds the line: `abort` is
         // best-effort (see `Pumps::abort_reader`).
         self.conn_gen += 1;
-        self.effective_minor = writer.effective_minor();
+        self.effective_minor = outbox.effective_minor();
         // Every rehydrate presents the live bottom.
         self.viewport_intent.set(ViewportIntent::default());
         if let Some(pump) = self.pump.as_ref() {
@@ -1424,7 +1407,7 @@ impl App {
         if let Some(departing) = self.outgoing.take()
             && let Ok(frame) = OutgoingFrame::ordered(&SessionToDaemonMsg::Detach)
         {
-            let _ = departing.send(frame);
+            drop(departing.send(frame));
         }
         // Dropped through `retire`, not by the take alone: the sender is
         // gone now, but a writer parked on a stalled carrier would never
@@ -1461,17 +1444,13 @@ impl App {
             .announce_dims(attached_dims.rows, attached_dims.cols);
         // The reader starts pumping the rehydrate burst (already buffered
         // in the OS socket) as soon as `Pumps::spawn` runs.
-        let (tx, rx) = crate::outgoing_channel();
-        self.outgoing = Some(tx);
+        self.outgoing = Some(outbox);
         // Ids are per-connection, so a stream the departed connection had
         // open means nothing here.
-        self.driver = std::sync::Arc::clone(&driver);
         self.search = SearchUi::default();
         self.pump = Some(Pumps::spawn(
             reader,
             writer,
-            rx,
-            driver,
             self.events.clone(),
             self.conn_gen,
             self.reconnector.clone(),
@@ -1668,36 +1647,33 @@ impl App {
         }
     }
 
-    /// Drops frames when `outgoing` is missing mid-switch. If the queue is
-    /// full, treats the carrier as lost and closes the connection rather
-    /// than blocking the event loop (docs/explanation/architecture/session-lifecycle.md).
+    /// Drops frames when `outgoing` is missing mid-switch.
     fn enqueue(&self, frame: OutgoingFrame) {
-        let Some(tx) = self.outgoing.as_ref() else {
-            return;
-        };
-        if let Err(full) = tx.send(frame) {
-            warn!(
-                queued = full.queued,
-                incoming = full.incoming,
-                cap = full.cap,
-                "outgoing queue full; treating the carrier as lost"
-            );
-            self.events.send(AppEvent::DaemonClosed {
-                conn_gen: self.conn_gen,
-            });
+        if let Some(outgoing) = self.outgoing.as_ref() {
+            self.report_send_failure(outgoing.send(frame));
         }
     }
 
-    pub(crate) fn send_control_correlated<
-        M: codec::Correlated + felis_protocol::MinorGated + felis_protocol::messages::Directed + Clone,
-    >(
-        &self,
-        msg: &M,
-        correlation: Correlation,
-    ) {
-        match OutgoingFrame::correlated(msg, correlation) {
-            Ok(frame) => self.enqueue(frame),
-            Err(err) => warn!(%err, "dropping an unsendable outgoing frame"),
+    /// A full queue treats the carrier as lost and closes the connection
+    /// rather than blocking the event loop
+    /// (docs/explanation/architecture/session-lifecycle.md).
+    fn report_send_failure(&self, sent: Result<(), SendError>) {
+        match sent {
+            Ok(()) | Err(SendError::Lost) => {}
+            Err(SendError::Full(full)) => {
+                warn!(
+                    queued = full.queued,
+                    incoming = full.incoming,
+                    cap = full.cap,
+                    "outgoing queue full; treating the carrier as lost"
+                );
+                self.events.send(AppEvent::DaemonClosed {
+                    conn_gen: self.conn_gen,
+                });
+            }
+            Err(err @ (SendError::Invalid(_) | SendError::Exhausted(_))) => {
+                warn!(%err, "dropping an unsendable outgoing frame");
+            }
         }
     }
 

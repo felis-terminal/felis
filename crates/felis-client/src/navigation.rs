@@ -2,9 +2,9 @@
 //! switch, reconnect, the exit ladder, reattach, and retarget.
 
 use super::{
-    App, AppEvent, Correlation, DialError, DialedConnection, Instant, Landing, PendingReattach,
-    PipeState, Reconnector, SessionHex, SessionInfo, SwitchDirection, SwitchState, TrailRecord,
-    info, pick_switch_target, reconnector_for_target, resolve_local_socket, warn,
+    App, AppEvent, DialError, DialedConnection, Instant, Landing, PendingReattach, PipeState,
+    Reconnector, SessionHex, SessionInfo, SwitchDirection, SwitchState, TrailRecord, info,
+    pick_switch_target, reconnector_for_target, resolve_local_socket, warn,
 };
 use crate::app_methods::window_title_for;
 use crate::exit_ladder::{ExitAnchor, ExitLadder, Place, Rung};
@@ -120,15 +120,21 @@ impl App {
     /// one outstanding: the window would otherwise refuse every later
     /// chord.
     fn send_roster_request(&mut self, fetch: Fetch) {
-        let issued = self
-            .driver
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .issue_request();
-        let Ok(request) = issued else {
-            tracing::warn!("switch: no request id left on this connection");
-            self.abandon_fetch();
-            return;
+        let sent = self
+            .outgoing
+            .as_ref()
+            .map(|outgoing| outgoing.request(&OpsToDaemonMsg::List));
+        let request = match sent {
+            Some(Ok(request)) => request,
+            Some(Err(err)) => {
+                tracing::warn!(%err, "switch: the roster request was not sent");
+                self.abandon_fetch();
+                return;
+            }
+            None => {
+                self.abandon_fetch();
+                return;
+            }
         };
         self.pending_switch.armed(request);
         tracing::debug!(
@@ -136,7 +142,6 @@ impl App {
             retry = fetch.retry,
             "fetching the session roster"
         );
-        self.send_control_correlated(&OpsToDaemonMsg::List, Correlation::request(request));
         self.arm_roster_deadline(request);
     }
 
@@ -527,9 +532,7 @@ fn switch_ready_event(
     record: TrailRecord,
 ) -> AppEvent {
     AppEvent::SessionSwitchReady {
-        reader: dialed.conn.reader,
-        writer: dialed.conn.writer,
-        driver: std::sync::Arc::new(std::sync::Mutex::new(dialed.conn.driver)),
+        link: Box::new(dialed.conn.into_split()),
         attach: Box::new(dialed.attach),
         pull_enabled: dialed.pull_enabled,
         retargeted,

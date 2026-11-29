@@ -322,7 +322,8 @@ impl ErrorKind {
             | ConnectError::Transport(_)
             | ConnectError::Preface(_)
             | ConnectError::EofBeforeWelcome
-            | ConnectError::EofMidAttach => Self::DaemonLost,
+            | ConnectError::EofMidAttach
+            | ConnectError::SendLost => Self::DaemonLost,
             ConnectError::Codec(_)
             | ConnectError::UnexpectedKind { .. }
             | ConnectError::NotWelcome

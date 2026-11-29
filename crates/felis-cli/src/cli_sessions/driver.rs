@@ -1,13 +1,10 @@
 use std::ops::ControlFlow;
 
 use anyhow::Result;
-use felis_client_core::protocol::{StreamErrorReason, StreamId};
-use felis_client_core::{ConnectError, Connection};
-use felis_protocol::{
-    codec,
-    messages::{ConnToClientMsg, Directed, Subject},
+use felis_client_core::protocol::{
+    OpsToClientMsg, RegionToClientMsg, SearchToClientMsg, StreamErrorReason, StreamId,
 };
-use felis_transport::{Delivery, Incoming};
+use felis_client_core::{ConnectError, Connection, Event, StreamItem};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub(super) enum DrainTick {
@@ -21,7 +18,7 @@ pub(super) enum DrainTick {
     /// The driver refused a frame. Fatal: the peer has already lost
     /// the stream position that would make the next frame meaningful,
     /// so no caller may answer this with [`Stall::Retry`].
-    Corrupt(felis_transport::DriverError),
+    Corrupt(ConnectError),
 }
 
 pub(super) enum Stall {
@@ -34,8 +31,6 @@ pub(super) enum Stall {
     Fail(i32),
 }
 
-/// The terminal is a `Conn` frame, not a member of the family being
-/// drained, which is why it cannot arrive as an `M`.
 pub(super) enum Drained<M> {
     Item(M),
     End {
@@ -48,22 +43,43 @@ pub(super) enum Drained<M> {
     },
 }
 
-/// Drains frames until `stream` terminates or `on_frame`/`on_stall` halts.
-/// Refused frames abort because boundaries desynced; other families pass.
-/// Matching `stream` terminals avoid confusing concurrent operations.
+pub(super) fn ops_item(item: StreamItem) -> Option<OpsToClientMsg> {
+    match item {
+        StreamItem::Ops(msg) => Some(msg),
+        _ => None,
+    }
+}
+
+pub(super) fn region_item(item: StreamItem) -> Option<RegionToClientMsg> {
+    match item {
+        StreamItem::Region(msg) => Some(msg),
+        _ => None,
+    }
+}
+
+pub(super) fn search_item(item: StreamItem) -> Option<SearchToClientMsg> {
+    match item {
+        StreamItem::Search(msg) => Some(msg),
+        _ => None,
+    }
+}
+
+/// Drains `stream` until it terminates or `on_frame`/`on_stall` halts.
+/// Events for anything else on the connection pass; a refused frame
+/// aborts, since it leaves the stream's boundaries unknown.
 /// Returns `Ok(true)` if stopped by `on_frame`, `Ok(false)` on `Stall::Stop`.
 pub(super) async fn drain_frames<R, W, M>(
     conn: &mut Connection<R, W>,
-    stream: Option<StreamId>,
+    stream: StreamId,
     deadline: Option<tokio::time::Instant>,
     per_attempt: std::time::Duration,
+    pick: impl Fn(StreamItem) -> Option<M>,
     mut on_stall: impl FnMut(DrainTick) -> Stall,
     mut on_frame: impl FnMut(Drained<M>) -> ControlFlow<()>,
 ) -> Result<bool, i32>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    M: codec::WireCodec + Directed,
 {
     loop {
         if deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
@@ -72,77 +88,40 @@ where
                 Stall::Retry | Stall::Stop => Ok(false),
             };
         }
-        // Through the connection, not the raw reader: frames a verb
-        // parked while its own reply was outstanding are queued there.
-        let frame_res = tokio::time::timeout(per_attempt, conn.next_frame()).await;
-        let frame = match frame_res {
-            Ok(Ok(Some(f))) => f,
-            Ok(Ok(None)) => match on_stall(DrainTick::Eof) {
-                Stall::Fail(code) => return Err(code),
-                Stall::Stop => return Ok(false),
-                Stall::Retry => continue,
-            },
-            Ok(Err(e)) => match on_stall(DrainTick::Error(e)) {
-                Stall::Fail(code) => return Err(code),
-                Stall::Stop => return Ok(false),
-                Stall::Retry => continue,
-            },
-            Err(_) => match on_stall(DrainTick::TimedOut) {
-                Stall::Fail(code) => return Err(code),
-                Stall::Stop => return Ok(false),
-                Stall::Retry => continue,
-            },
-        };
-        let incoming = match conn.driver.classify(&frame) {
-            Ok(incoming) => incoming,
+        let tick = match tokio::time::timeout(per_attempt, conn.next_event()).await {
+            Ok(Ok(Some(event))) => Ok(event),
+            Ok(Ok(None)) => Err(DrainTick::Eof),
             // A retry would re-read past a frame that already broke the
             // contract, so every answer but `Fail` collapses to a stop.
-            Err(err) => match on_stall(DrainTick::Corrupt(err)) {
+            Ok(Err(err @ ConnectError::Driver(_))) => {
+                return match on_stall(DrainTick::Corrupt(err)) {
+                    Stall::Fail(code) => Err(code),
+                    Stall::Retry | Stall::Stop => Ok(false),
+                };
+            }
+            Ok(Err(err)) => Err(DrainTick::Error(err)),
+            Err(_) => Err(DrainTick::TimedOut),
+        };
+        let event = match tick {
+            Ok(event) => event,
+            Err(tick) => match on_stall(tick) {
                 Stall::Fail(code) => return Err(code),
-                Stall::Retry | Stall::Stop => return Ok(false),
+                Stall::Stop => return Ok(false),
+                Stall::Retry => continue,
             },
         };
-        // The guarded payload arm must lead: the ignore arm is only
-        // reachable for the families this drain does not read.
-        let drained = match incoming {
-            Incoming::Payload(payload) if payload.kind == M::KIND => {
-                match conn.driver.decode::<M>(&payload) {
-                    Ok(Delivery::Deliver(delivered)) => Drained::Item(delivered.msg),
-                    // Neither reaches a client: only the daemon refuses
-                    // an opening request, and this drain cancels nothing.
-                    Ok(Delivery::DroppedAfterCancel | Delivery::RefuseStream { .. }) => continue,
-                    Err(err) => match on_stall(DrainTick::Corrupt(err)) {
-                        Stall::Fail(code) => return Err(code),
-                        Stall::Retry | Stall::Stop => return Ok(false),
-                    },
-                }
-            }
-            Incoming::Control(ConnToClientMsg::End { stream_id, count })
-                if Some(stream_id) == stream =>
-            {
-                Drained::End { count }
-            }
-            Incoming::Control(ConnToClientMsg::Error {
-                subject: Subject::Stream(stream_id),
+        let drained = match event {
+            Event::Item { stream: id, item } if id == stream => match pick(item) {
+                Some(msg) => Drained::Item(msg),
+                None => continue,
+            },
+            Event::End { stream: id, count } if id == stream => Drained::End { count },
+            Event::Failed {
+                stream: id,
                 reason,
                 detail,
-            }) if Some(stream_id) == stream => Drained::Failed { reason, detail },
-            // A cancel racing its own terminal, or another operation's
-            // terminal.
-            Incoming::Control(_) | Incoming::CancelIgnored { .. } => continue,
-            // Another family's frame on a shared connection. Drained
-            // through the driver rather than around it: this verb has
-            // no use for the message, but the arm's row still holds
-            // and only the decode enforces it (REQ-113a).
-            Incoming::Payload(other) => {
-                if let Err(err) = conn.driver.admit_drained(&other) {
-                    match on_stall(DrainTick::Corrupt(err)) {
-                        Stall::Fail(code) => return Err(code),
-                        Stall::Retry | Stall::Stop => return Ok(false),
-                    }
-                }
-                continue;
-            }
+            } if id == stream => Drained::Failed { reason, detail },
+            _ => continue,
         };
         if on_frame(drained) == ControlFlow::Break(()) {
             return Ok(true);

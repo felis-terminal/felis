@@ -19,6 +19,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 - **Library**: `felis-client-core` re-exports the vocabulary a client sends and receives: `protocol` holds the message
   families and their types, `grid` the screen model, row text, the ANSI re-encode and the row codec, and `logging` the
   log setup. A client names them without depending on `felis-protocol` or `felis-grid`.
+- **Library**: `felis-client-core`'s `Connection::next_event` returns each daemon frame as a typed `Event` (a grid,
+  image or push message, a request's reply or refusal, a stream's item or terminal), decoded through the connection's
+  driver. `Connection::into_split` gives a client that reads and sends on different tasks an `EventReader`, a clonable
+  `Outbox` that issues request and stream ids and queues sends without awaiting, and an `EventWriter` pump.
 - **Graphics**: Kitty relative placements (`P=`, `Q=`, `H=`, `V=`) position an image off another placement, a Unicode
   placeholder's included, follow it as it moves, and go with it. The feature query reports the keys.
 

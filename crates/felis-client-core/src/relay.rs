@@ -925,7 +925,8 @@ fn connect_error(err: &ConnectError) -> ErrorObject {
         | ConnectError::Transport(TransportError::Io(_) | TransportError::UnexpectedEof { .. })
         | ConnectError::Preface(felis_transport::PrefaceExchangeError::Io(_))
         | ConnectError::EofBeforeWelcome
-        | ConnectError::EofMidAttach => ErrorKind::DaemonLost,
+        | ConnectError::EofMidAttach
+        | ConnectError::SendLost => ErrorKind::DaemonLost,
         ConnectError::Transport(TransportError::Frame(_) | TransportError::Correlation { .. })
         | ConnectError::Preface(_)
         | ConnectError::Codec(_)

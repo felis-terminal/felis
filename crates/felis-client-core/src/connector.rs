@@ -3,7 +3,9 @@
 
 mod carrier;
 mod correlated;
+mod events;
 mod requests;
+mod split;
 #[cfg(test)]
 mod tests;
 
@@ -16,7 +18,9 @@ pub use self::correlated::{
     Closed, CorrelatedHandle, DEFAULT_STREAM_BUFFER, Family, Inbound, MAX_OUTSTANDING_REQUESTS,
     MAX_QUEUED_BYTES, STREAM_BYTE_BUDGET, StreamEnd, StreamEvent, StreamReceiver,
 };
+pub use self::events::{Event, Reply, StreamItem};
 pub use self::requests::{AttachIntent, DaemonStatus, SessionRefusalContext, SwitchReply, admits};
+pub use self::split::{EventReader, EventWriter, Outbox, SendError};
 
 use felis_protocol::{
     BuildIdentity, ConnectionMode, MessageKind,
@@ -175,6 +179,10 @@ pub enum ConnectError {
     /// answer came.
     #[error("the connection ended: {0}")]
     ConnectionEnded(Closed),
+    /// The [`Outbox`] refused or failed a send, so an ordered message is
+    /// gone and the connection with it.
+    #[error("a send was refused or failed; the connection is lost")]
+    SendLost,
 }
 
 impl ConnectError {
@@ -217,6 +225,7 @@ impl ConnectError {
             | Self::Transport(_)
             | Self::EofBeforeWelcome
             | Self::EofMidAttach
+            | Self::SendLost
             | Self::Preface(PrefaceExchangeError::Io(_)) => true,
             Self::ConnectionEnded(closed) => closed.is_transient(),
             // A malformed relay carrier block is a verdict too: a client
@@ -701,6 +710,25 @@ where
             return Ok(Some(frame));
         }
         Ok(self.reader.next_frame().await?)
+    }
+
+    /// The next event, or `None` at the daemon's hangup.
+    ///
+    /// # Errors
+    /// A frame the driver refuses or a failed read; the connection is
+    /// unusable after either.
+    pub async fn next_event(&mut self) -> Result<Option<Event>, ConnectError>
+    where
+        R: AsyncRead + Unpin,
+    {
+        loop {
+            let Some(frame) = self.next_frame().await? else {
+                return Ok(None);
+            };
+            if let Some(event) = events::decode_event(&mut self.driver, &frame)? {
+                return Ok(Some(event));
+            }
+        }
     }
 
     /// Open a stream on an attached connection, under the next unopened

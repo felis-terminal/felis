@@ -10,10 +10,10 @@ use felis_client_core::{
 use super::{
     ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, DragState,
     Duration, ElementState, GridMsg, ImageData, ImageId, ImageMsg, ImageSource, Ime, InputMsg,
-    Instant, KeyEvent, Modifiers, MouseAction, MouseButton, MouseScrollDelta, OutgoingSender,
-    PipeState, PressRouting, Renderer, SearchDirection, SearchHitRecord, SearchToClientMsg,
-    SearchUiMode, Selection, SelectionMode, SessionHex, SurfaceError, SwitchState, WheelEncoding,
-    WindowEvent, WindowId, activation_matches_preview, activation_target, apply_option_as_alt,
+    Instant, KeyEvent, Modifiers, MouseAction, MouseButton, MouseScrollDelta, Outbox, PipeState,
+    PressRouting, Renderer, SearchDirection, SearchHitRecord, SearchToClientMsg, SearchUiMode,
+    Selection, SelectionMode, SessionHex, SurfaceError, SwitchState, WheelEncoding, WindowEvent,
+    WindowId, activation_matches_preview, activation_target, apply_option_as_alt,
     apply_window_backdrop, compose_window_title, daemon_closed_outcome, error,
     forwarded_press_dismisses_selection, grid_change_invalidates_selection,
     grid_msg_moves_hover_target, ime_commit_bytes, info, input, map_button, mem, open_url,
@@ -808,9 +808,7 @@ impl App {
                 self.reload_config();
             }
             AppEvent::SessionSwitchReady {
-                reader,
-                writer,
-                driver,
+                link,
                 attach,
                 pull_enabled,
                 record,
@@ -827,7 +825,7 @@ impl App {
                     self.reconnector = new_reconnector;
                 }
                 self.on_transient = crate::exit_ladder::transient_after(record, self.on_transient);
-                self.install_new_session(reader, writer, driver, &attach, pull_enabled);
+                self.install_new_session(*link, &attach, pull_enabled);
                 if std::mem::take(&mut self.reconnecting) {
                     info!("reconnected to the session this window was on");
                     self.refresh_window_title();
@@ -907,7 +905,7 @@ impl App {
                 // would put the window back on a carrier it cannot
                 // speak over, so the outcome is decided here instead,
                 // with the switch out of the way.
-                if self.outgoing.as_ref().is_some_and(OutgoingSender::is_lost) {
+                if self.outgoing.as_ref().is_some_and(Outbox::is_lost) {
                     warn!("the connection behind the failed switch is gone; closing it");
                     self.on_daemon_closed(self.conn_gen);
                 }
