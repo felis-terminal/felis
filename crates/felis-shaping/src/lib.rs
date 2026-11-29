@@ -875,11 +875,24 @@ pub struct StackDescription {
     pub system_fallback: Option<String>,
 }
 
+/// Names one built [`FontStack`]: clones keep it, and a stack built or
+/// extended anew gets its own, so equal ids mean equal faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StackId(u64);
+
+impl StackId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// Ordered chain of fonts queried per glyph (`fonts[0]` is regular primary,
 /// `fonts[1..]` fallbacks). Cell metrics come from the regular primary alone,
 /// so styled faces must share its advance width.
 #[derive(Clone)]
 pub struct FontStack {
+    id: StackId,
     fonts: Vec<Arc<Font>>,
     features: Vec<Vec<String>>,
     /// One chain per [`FontStyle::index`], indexed like `fonts`: `[0]` is
@@ -1299,6 +1312,7 @@ impl FontStack {
         let chains = std::array::from_fn(|_| vec![primary.clone()]);
         let styled_features = std::array::from_fn(|_| features.clone());
         Self {
+            id: StackId::next(),
             fonts: vec![primary],
             features: vec![features],
             chains,
@@ -1320,6 +1334,7 @@ impl FontStack {
             self.system.is_none(),
             "system faces take the ids after the chain"
         );
+        self.id = StackId::next();
         self.fonts.push(views[FontStyle::REGULAR.index()].clone());
         self.features.push(features);
         for (chain, view) in self.chains.iter_mut().zip(views) {
@@ -1548,6 +1563,7 @@ impl FontStack {
     /// the ids left after them.
     fn with_system_fallback(mut self, source: Box<dyn SystemFallback>) -> Self {
         let capacity = FACE_ID_SATURATED.saturating_sub(self.fonts.len());
+        self.id = StackId::next();
         self.system = Some(Arc::new(SystemFaces::new(source, capacity)));
         self
     }
@@ -1561,6 +1577,11 @@ impl FontStack {
         self.system
             .as_ref()?
             .face(index.checked_sub(self.fonts.len())?)
+    }
+
+    #[must_use]
+    pub const fn id(&self) -> StackId {
+        self.id
     }
 
     #[must_use]
