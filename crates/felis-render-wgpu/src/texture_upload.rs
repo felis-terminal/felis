@@ -150,6 +150,9 @@ pub(crate) struct TextureUploader {
     copies: Vec<StagedCopy>,
     idle_encodes: u32,
     row_scratch: Vec<u8>,
+    /// Writes to let through, then writes to drop.
+    #[cfg(test)]
+    refusals: (usize, usize),
 }
 
 struct StagedCopy {
@@ -276,6 +279,30 @@ impl TextureUploader {
             copies: Vec::new(),
             idle_encodes: 0,
             row_scratch: Vec::new(),
+            #[cfg(test)]
+            refusals: (0, 0),
+        }
+    }
+
+    /// Lets the next `skip` writes through, then drops `count`, as a
+    /// refused staging map would.
+    #[cfg(all(test, not(windows)))]
+    pub(crate) const fn refuse_writes(&mut self, skip: usize, count: usize) {
+        self.refusals = (skip, count);
+    }
+
+    #[cfg(test)]
+    const fn refuses_this_write(&mut self) -> bool {
+        match &mut self.refusals {
+            (0, 0) => false,
+            (0, count) => {
+                *count -= 1;
+                true
+            }
+            (skip, _) => {
+                *skip -= 1;
+                false
+            }
         }
     }
 
@@ -292,6 +319,10 @@ impl TextureUploader {
         let [width, height] = extent;
         if width == 0 || height == 0 {
             return true;
+        }
+        #[cfg(test)]
+        if self.refuses_this_write() {
+            return false;
         }
         let row_bytes = (width * layout.bytes()) as usize;
         if !texels.covers(row_bytes, height as usize) {

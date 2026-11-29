@@ -71,7 +71,7 @@ pub use crate::target::{AlphaOutput, RenderTarget, SurfaceTarget, TextureTarget}
 pub use crate::warmup::Warmup;
 use crate::{
     buffer_ring::{GrowingInstanceBuffer, UniformRing, UploadMode},
-    glyph_cache::GlyphCache,
+    glyph_cache::{GlyphCache, GlyphSheet, lock_sheet},
     gpu_instances::{BgInstance, DecorationInstance, FgInstance, ImgInstance, clip_img_quad_above},
     image_atlas::{ImageAtlas, ImageSlot, SlotWrite},
     pipeline::{
@@ -143,6 +143,11 @@ pub enum RenderError {
     /// conversion would depend on when it was rendered.
     #[error("a readback target takes no post-process stage")]
     ReadbackPostShader,
+    /// A panic interrupted an earlier frame between its glyph uploads and
+    /// their submission; the renderer never draws again, and the host
+    /// builds another.
+    #[error("an earlier frame of this renderer panicked")]
+    Poisoned,
 }
 
 /// What [`Renderer::render`] reports besides success.
@@ -343,6 +348,8 @@ pub struct Renderer {
     width: u32,
     height: u32,
     theme: ThemeState,
+    /// Set from the moment a frame locks its glyph sheet until it submits.
+    broken: bool,
     glyph_repaint_pending: bool,
     glyph_atlas_thrash_logged: bool,
     image_atlas_overflow_logged: bool,
@@ -378,7 +385,6 @@ pub struct Renderer {
     glyphs: GlyphCache,
     images: ImageAtlas,
     shaper: felis_shaping::Shaper,
-    font_features: Vec<String>,
     font_files: Vec<PathBuf>,
     font_files_mode: FontFilesMode,
     shape_frame: ShapeFrame,
@@ -566,12 +572,12 @@ impl Renderer {
             .font_size_physical_px
             .unwrap_or(DEFAULT_FONT_SIZE_PHYSICAL_PX);
         let glyphs = GlyphCache::new(
-            &device,
-            upload_mode,
+            ctx,
             &glyph_bgl,
             stack,
             font_size_physical_px,
             cfg.cell_scale.unwrap_or([1.0, 1.0]),
+            cfg.font_features.clone(),
             glyph_side,
         );
         let images = ImageAtlas::new(&device, upload_mode, &atlas_bgl, image_side);
@@ -617,6 +623,7 @@ impl Renderer {
             width,
             height,
             theme,
+            broken: false,
             glyph_repaint_pending: false,
             glyph_atlas_thrash_logged: false,
             image_atlas_overflow_logged: false,
@@ -656,7 +663,6 @@ impl Renderer {
             glyphs,
             images,
             shaper: felis_shaping::Shaper::new(),
-            font_features: cfg.font_features.clone(),
             font_files: cfg.font_files.clone(),
             font_files_mode: cfg.font_files_mode,
             shape_frame: ShapeFrame::empty(),
@@ -841,8 +847,8 @@ impl Renderer {
             styles,
         )?;
         let font_size_physical_px = size_physical_px.unwrap_or(DEFAULT_FONT_SIZE_PHYSICAL_PX);
-        self.glyphs.reload_font(stack, font_size_physical_px);
-        self.font_features = features.to_vec();
+        self.glyphs
+            .reload_font(stack, font_size_physical_px, features);
         self.cells.invalidate();
         Ok(self.glyphs.cell_metrics())
     }
@@ -863,12 +869,7 @@ impl Renderer {
     }
 
     pub fn reload_font_features(&mut self, features: &[String]) {
-        self.font_features = features.to_vec();
-        // Same-size reload to reset every atlas slot: glyph-id slots from
-        // a prior features pass go stale (a `=>` ligature populated under
-        // `calt` must not resolve after `calt` is turned off).
-        self.glyphs
-            .reload_font_size(self.glyphs.font_size_physical_px());
+        self.glyphs.set_features(features);
         self.cells.invalidate();
     }
 
@@ -940,6 +941,11 @@ impl Renderer {
         if spec.readback && !self.post_sources.is_empty() {
             return Err(RenderError::ReadbackPostShader);
         }
+        // Its uploader may hold writes for slots a reset has handed out
+        // since; encoding them would overwrite another renderer's glyphs.
+        if self.broken {
+            return Err(RenderError::Poisoned);
+        }
         self.adopt(spec);
         let FrameInput {
             screen,
@@ -949,25 +955,30 @@ impl Renderer {
             viewport,
             viewport_max,
         } = input;
-        self.populate_glyphs(screen);
+        let sheet = self.glyphs.sheet();
+        let mut sheet = lock_sheet(&sheet);
+        self.broken = true;
+        let locked_at = sheet.atlas_resets();
+        self.populate_glyphs(&mut sheet, screen);
         // After the grid walk, not at the `set_*_overlay` call: a walk
         // that filled the atlas recycles the whole sheet, dropping slots
         // handed out earlier, and its retry re-populates grid glyphs
         // only, which would leave a bar's label or truncation mark absent.
-        self.populate_overlay_glyphs();
-        if self.glyphs.atlas_was_reset() {
+        self.populate_overlay_glyphs(&mut sheet);
+        if self.glyphs.atlas_was_reset(&sheet) {
             // Overlay priming filled the sheet, invalidating earlier grid slots.
             // Walking again re-allocates without re-rasterizing before overlay re-priming.
-            self.populate_glyphs(screen);
-            self.populate_overlay_glyphs();
-            if self.glyphs.atlas_was_reset() {
+            self.populate_glyphs(&mut sheet, screen);
+            self.populate_overlay_glyphs(&mut sheet);
+            if self.glyphs.atlas_was_reset(&sheet) {
                 self.glyph_repaint_pending = true;
             }
         }
+        self.glyphs.release(&mut sheet, locked_at);
         self.upload_dirty_images(dirty_images, images, layout);
 
         let metrics = self.glyphs.cell_metrics();
-        self.build_cell_instances(screen, metrics, viewport, viewport_max);
+        self.build_cell_instances(&sheet, screen, metrics, viewport, viewport_max);
         if self.glyph_repaint_pending {
             // Rows painted around a missing glyph must not outlive the
             // repaint the client is about to request.
@@ -978,18 +989,30 @@ impl Renderer {
         let counts = self.upload_frame_buffers(screen, metrics);
         self.last_counts = Some(counts);
 
-        let acquired = target.acquire()?;
-        let view = acquired.view();
-        let cell_target = self.post.as_ref().map_or(view, PostChain::cell_target);
         let mut encoder = self
             .device
             .create_command_encoder(&CommandEncoderDescriptor {
                 label: Some("felis frame encoder"),
             });
         self.uploader.encode(&self.device, &mut encoder);
+        let acquired = match target.acquire() {
+            Ok(acquired) => acquired,
+            Err(err) => {
+                // The slots this frame published stay in the sheet for
+                // every renderer, so their pixels must reach the queue.
+                self.queue.submit(std::iter::once(encoder.finish()));
+                drop(sheet);
+                self.broken = false;
+                return Err(err.into());
+            }
+        };
+        let view = acquired.view();
+        let cell_target = self.post.as_ref().map_or(view, PostChain::cell_target);
         self.encode_cell_pass(&mut encoder, cell_target, &counts);
         self.encode_post_pass(&mut encoder, view, screen, metrics, viewport);
         let submission = self.queue.submit(std::iter::once(encoder.finish()));
+        drop(sheet);
+        self.broken = false;
         self.mark_instances_submitted(&submission);
         target.finish(acquired, &self.queue);
         Ok(RenderOutcome {
@@ -1001,25 +1024,25 @@ impl Renderer {
     ///
     /// The second pass re-allocates without re-rasterizing because the CPU bitmap cache
     /// survives. A second reset means distinct screen glyphs exceed the whole sheet.
-    fn populate_glyphs(&mut self, screen: &ScreenBuffer) {
-        self.glyphs.populate_grid_with_features(
+    fn populate_glyphs(&mut self, sheet: &mut GlyphSheet, screen: &ScreenBuffer) {
+        self.glyphs.populate_grid(
+            sheet,
             screen,
             &mut self.shaper,
-            &self.font_features,
             &mut self.uploader,
             &mut self.shape_frame,
         );
-        if !self.glyphs.atlas_was_reset() {
+        if !self.glyphs.atlas_was_reset(sheet) {
             return;
         }
-        self.glyphs.populate_grid_with_features(
+        self.glyphs.populate_grid(
+            sheet,
             screen,
             &mut self.shaper,
-            &self.font_features,
             &mut self.uploader,
             &mut self.shape_frame,
         );
-        if self.glyphs.atlas_was_reset() {
+        if self.glyphs.atlas_was_reset(sheet) {
             self.glyph_repaint_pending = true;
             if !self.glyph_atlas_thrash_logged {
                 // Once per renderer; a per-frame warning at vsync would
@@ -1035,7 +1058,7 @@ impl Renderer {
     /// The glyphs the chrome bars and the preedit panel need this frame,
     /// including [`BAR_ELLIPSIS`], which the preview bar synthesizes at
     /// paint time and no overlay's own text carries.
-    fn populate_overlay_glyphs(&mut self) {
+    fn populate_overlay_glyphs(&mut self, sheet: &mut GlyphSheet) {
         let texts = [
             self.preedit.as_ref().map(|o| o.text.as_str()),
             self.search.as_ref().map(|o| o.label.as_str()),
@@ -1045,15 +1068,14 @@ impl Renderer {
         self.glyphs.trim_overlay_clusters();
         for text in texts.into_iter().flatten().filter(|t| !t.is_empty()) {
             self.glyphs
-                .populate_overlay_text(text, &mut self.shaper, &mut self.uploader);
+                .populate_overlay_text(sheet, text, &mut self.shaper, &mut self.uploader);
         }
         if self
             .link_preview
             .as_ref()
             .is_some_and(|o| !o.text.is_empty())
         {
-            self.glyphs
-                .populate_chars([BAR_ELLIPSIS], &mut self.uploader);
+            GlyphCache::populate_chars(sheet, [BAR_ELLIPSIS], &mut self.uploader);
         }
     }
 
@@ -1146,6 +1168,7 @@ impl Renderer {
 
     fn build_cell_instances(
         &mut self,
+        sheet: &GlyphSheet,
         screen: &ScreenBuffer,
         metrics: CellMetrics,
         viewport: u32,
@@ -1157,8 +1180,8 @@ impl Renderer {
             cursor_visible: self.window_focused && self.cursor_blink_visible,
             selection: self.selection,
             reverse_video: self.theme.reverse_video(),
-            font_features: &self.font_features,
-            atlas_generation: self.glyphs.atlas_resets(),
+            font_features: self.glyphs.features(),
+            atlas_generation: sheet.atlas_resets(),
             preedit: self.preedit.as_ref(),
             search: self.search.as_ref(),
             confirm: self.confirm.as_ref(),
@@ -1168,7 +1191,7 @@ impl Renderer {
             screen,
             metrics,
             self.theme.resolved(),
-            &self.glyphs,
+            &self.glyphs.view(sheet),
             &self.shape_frame,
             &frame,
         );
@@ -1735,6 +1758,9 @@ mod tests {
     use felis_render_core::ImageData;
 
     use super::*;
+
+    #[cfg(not(windows))]
+    mod shared_sheets;
 
     /// REQ-705 / REQ-1005: sides are `min(ceiling, adapter max 2D)`; a
     /// downlevel (2048) adapter clamps the image sheet and leaves the

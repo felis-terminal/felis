@@ -1390,7 +1390,8 @@ impl App {
                     warn!("surface cannot present; pausing frame pulls until it can");
                 }
                 other @ (RenderError::Surface(SurfaceError::Other(_))
-                | RenderError::ReadbackPostShader) => warn!(?other, "render failed"),
+                | RenderError::ReadbackPostShader
+                | RenderError::Poisoned) => warn!(?other, "render failed"),
             }
         }
         // Cells painted blank because the glyph atlas was full; rendering
