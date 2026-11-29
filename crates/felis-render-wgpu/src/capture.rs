@@ -11,7 +11,7 @@ use wgpu::{
     TextureDescriptor, TextureDimension, TextureUsages, TextureViewDescriptor,
 };
 
-use crate::{Renderer, Target};
+use crate::{Renderer, TextureTarget};
 
 const COPY_ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 
@@ -117,20 +117,21 @@ impl Renderer {
         staging.unmap();
         Some(capture)
     }
+}
 
+impl TextureTarget {
     /// Replaces `out` with the frame the last `render` drew as tightly
-    /// packed `Rgba8UnormSrgb`, `width * height * 4` bytes. Alpha is
-    /// whatever the passes composed; nothing promises it is opaque.
+    /// packed `Rgba8UnormSrgb`, `width * height * 4` bytes, alpha 1.
     /// Blocks on the device. After a `Poll` or `Map` error `out` holds a
     /// partial frame.
     pub fn read_frame(&mut self, out: &mut Vec<u8>) -> Result<(), ReadFrameError> {
-        let Target::Offscreen(offscreen) = &mut self.target else {
-            return Err(ReadFrameError::NotOffscreen);
+        let Some(readback) = self.readback.as_mut() else {
+            return Err(ReadFrameError::NotReadback);
         };
-        if !offscreen.rendered {
+        if !self.rendered {
             return Err(ReadFrameError::NoFrame);
         }
-        let (width, height) = (self.width, self.height);
+        let (width, height) = self.size;
         let unpadded_row = width * SUPPORTED_TEXEL_BYTES;
         let padded_row = unpadded_row.next_multiple_of(COPY_ROW_ALIGNMENT);
         // A texture within the 2D limit can still need a readback past
@@ -138,9 +139,9 @@ impl Renderer {
         // an oversized `create_buffer` is a validation panic, not an Err.
         let strip_rows = strip_rows(self.device.limits().max_buffer_size, padded_row, height)
             .ok_or(ReadFrameError::RowPastBufferLimit)?;
-        let staging = offscreen.staging.get_or_insert_with(|| {
+        let staging = readback.staging.get_or_insert_with(|| {
             self.device.create_buffer(&BufferDescriptor {
-                label: Some("felis offscreen readback"),
+                label: Some("felis readback"),
                 size: u64::from(padded_row) * u64::from(strip_rows),
                 usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
                 mapped_at_creation: false,
@@ -155,11 +156,11 @@ impl Renderer {
             let mut encoder = self
                 .device
                 .create_command_encoder(&CommandEncoderDescriptor {
-                    label: Some("felis offscreen readback encoder"),
+                    label: Some("felis readback encoder"),
                 });
             encoder.copy_texture_to_buffer(
                 TexelCopyTextureInfo {
-                    texture: &offscreen.texture,
+                    texture: &self.texture,
                     mip_level: 0,
                     origin: Origin3d { x: 0, y: top, z: 0 },
                     aspect: TextureAspect::All,
@@ -209,8 +210,8 @@ fn strip_rows(max_buffer_size: u64, padded_row: u32, height: u32) -> Option<u32>
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadFrameError {
-    #[error("only an offscreen renderer reads its frame back")]
-    NotOffscreen,
+    #[error("only a target built with `TextureTarget::new_readback` reads its frame back")]
+    NotReadback,
     #[error("nothing rendered since the target was created or resized")]
     NoFrame,
     #[error("one row of the frame exceeds the device's max_buffer_size")]

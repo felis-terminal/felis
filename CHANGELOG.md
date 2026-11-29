@@ -39,6 +39,13 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Changed
 
+- **Library**: `felis-render-wgpu` draws on a device the caller may own and into a target it names. `RenderContext`
+  holds the device (`RenderContext::new` takes one the host built), `SurfaceTarget` a window surface, and
+  `TextureTarget` a texture a host samples or, built with `new_readback`, reads back. `Renderer::new` takes the context
+  and `Renderer::render(target, FrameInput)` draws, replacing `new_with_config`, `new_offscreen`, `resize`,
+  `reconfigure_surface` and the target-less `render`; its `RenderOutcome::repaint` replaces
+  `take_glyph_repaint_request`. The crate re-exports `wgpu`, and a `wgpu` major release is a breaking release of the
+  crate.
 - **Terminal identity**: the daemon carries the compiled `xterm-felis` entry and writes it under the local data
   directory (`~/.local/share/felis/terminfo/` on Linux, `~/Library/Application Support/felis/terminfo/` on macOS), which
   it lists in every session's `TERMINFO_DIRS`, so sessions resolve `TERM=xterm-felis` whichever executable started the

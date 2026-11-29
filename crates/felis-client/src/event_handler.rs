@@ -9,17 +9,17 @@ use felis_client_core::{
 
 use super::{
     ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, DragState,
-    Duration, ElementState, GridMsg, ImageData, ImageId, ImageMsg, ImageSource, Ime, InputMsg,
-    Instant, KeyEvent, Modifiers, MouseAction, MouseButton, MouseScrollDelta, Outbox, PipeState,
-    PressRouting, Renderer, SearchDirection, SearchHitRecord, SearchToClientMsg, SearchUiMode,
-    Selection, SelectionMode, SessionHex, SurfaceError, SwitchState, WheelEncoding, WindowEvent,
-    WindowId, activation_matches_preview, activation_target, apply_option_as_alt,
-    apply_window_backdrop, compose_window_title, daemon_closed_outcome, error,
-    forwarded_press_dismisses_selection, grid_change_invalidates_selection,
-    grid_msg_moves_hover_target, ime_commit_bytes, info, input, map_button, mem, open_url,
-    should_start_selection, warn, wheel_arrow_bytes, wheel_buttons, wheel_encoding_for,
-    wheel_pixels_to_rows, wheel_starts_new_stream, wheel_y_ticks, wheel_zoom_delta_px,
-    window_attributes,
+    Duration, ElementState, FontSource, FrameInput, GridMsg, ImageData, ImageId, ImageMsg,
+    ImageSource, Ime, InputMsg, Instant, KeyEvent, Modifiers, MouseAction, MouseButton,
+    MouseScrollDelta, Outbox, PipeState, PressRouting, RenderError, Renderer, SearchDirection,
+    SearchHitRecord, SearchToClientMsg, SearchUiMode, Selection, SelectionMode, SessionHex,
+    SurfaceError, SurfaceTarget, SwitchState, WheelEncoding, WindowEvent, WindowId,
+    activation_matches_preview, activation_target, apply_option_as_alt, apply_window_backdrop,
+    compose_window_title, daemon_closed_outcome, error, forwarded_press_dismisses_selection,
+    grid_change_invalidates_selection, grid_msg_moves_hover_target, ime_commit_bytes, info, input,
+    map_button, mem, open_url, should_start_selection, warn, wheel_arrow_bytes, wheel_buttons,
+    wheel_encoding_for, wheel_pixels_to_rows, wheel_starts_new_stream, wheel_y_ticks,
+    wheel_zoom_delta_px, window_attributes,
 };
 use crate::option_compose;
 use crate::window_input::{ImeInput, KeyPress, WheelDelta, WindowInput};
@@ -96,14 +96,25 @@ impl ApplicationHandler<AppEvent> for App {
         self.scale_factor = window.scale_factor();
         let mut renderer_cfg = self.renderer_cfg.clone();
         renderer_cfg.font_size_physical_px = Some(self.font_size_physical_px());
-        let renderer = match self.runtime.block_on(Renderer::new_with_config(
-            window.clone(),
-            size.width,
-            size.height,
-            renderer_cfg,
-            self.warmup.take(),
-        )) {
-            Ok(r) => r,
+        let mut warmup = self.warmup.take();
+        let built = self
+            .runtime
+            .block_on(SurfaceTarget::for_window(
+                window.clone(),
+                size.width,
+                size.height,
+                renderer_cfg.theme.background_opacity,
+                warmup.as_mut(),
+            ))
+            .and_then(|(ctx, surface)| {
+                let fonts = warmup
+                    .as_mut()
+                    .map_or(FontSource::Discover, FontSource::Warm);
+                Renderer::new(&ctx, &renderer_cfg, fonts, surface.format())
+                    .map(|renderer| (renderer, surface))
+            });
+        let (renderer, surface) = match built {
+            Ok(built) => built,
             Err(err) => {
                 error!(?err, "renderer init failed; exiting");
                 event_loop.exit();
@@ -153,6 +164,7 @@ impl ApplicationHandler<AppEvent> for App {
         window.set_ime_allowed(true);
         self.window = Some(window);
         self.renderer = Some(renderer);
+        self.surface = Some(surface);
         // A fresh window starts on the platform default arrow, so the
         // remembered icon would suppress the first `set_cursor` that
         // matches it.
@@ -186,8 +198,8 @@ impl ApplicationHandler<AppEvent> for App {
                 info!(scale_factor, "DPR changed; font rebuilt");
             }
             WindowEvent::Resized(size) => {
-                if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.resize(size.width, size.height);
+                if let Some(surface) = self.surface.as_mut() {
+                    surface.resize(size.width, size.height);
                 }
                 // wgpu reconfigures the CAMetalLayer on resize and AppKit
                 // rebuilds the root backing layer on layout, both dropping
@@ -328,6 +340,7 @@ impl ApplicationHandler<AppEvent> for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.outgoing.take();
         self.renderer.take();
+        self.surface.take();
         self.window.take();
     }
 }
@@ -1314,7 +1327,11 @@ impl App {
             .as_ref()
             .and_then(|_| self.hover_target.clone());
         // Borrowed this late: the overlay builders need `&self` as a whole.
-        let (Some(window), Some(renderer)) = (self.window.as_ref(), self.renderer.as_mut()) else {
+        let (Some(window), Some(renderer), Some(surface)) = (
+            self.window.as_ref(),
+            self.renderer.as_mut(),
+            self.surface.as_mut(),
+        ) else {
             return;
         };
         let metrics = renderer.cell_metrics();
@@ -1328,14 +1345,17 @@ impl App {
         renderer.set_confirm_overlay(confirm_overlay);
         renderer.set_link_preview_overlay(link_preview_overlay);
         let outcome = renderer.render(
-            self.shadow.screen(),
-            &dirty_ids,
-            // Not just the dirty batch: an atlas reset invalidates every
-            // slot, and the renderer re-uploads the whole live set.
-            &ShadowImages(&self.image_shadow),
-            &self.image_layout,
-            self.shadow.viewport(),
-            self.shadow.viewport_max(),
+            &mut *surface,
+            FrameInput {
+                screen: self.shadow.screen(),
+                dirty_images: &dirty_ids,
+                // Not just the dirty batch: an atlas reset invalidates every
+                // slot, and the renderer re-uploads the whole live set.
+                images: &ShadowImages(&self.image_shadow),
+                layout: &self.image_layout,
+                viewport: self.shadow.viewport(),
+                viewport_max: self.shadow.viewport_max(),
+            },
         );
         // Whatever the outcome: the renderer took the rows into its
         // instance buffers before acquiring the surface.
@@ -1349,31 +1369,32 @@ impl App {
             let interval = window.refresh_interval();
             self.present_retry.unpresented(Instant::now(), interval);
         }
+        let glyphs_incomplete = outcome.as_ref().is_ok_and(|o| o.repaint);
         if let Err(err) = outcome {
             match err {
                 // Stale swapchain (compositor reconnect, mode change, DPI
                 // switch): reconfigure and drop this frame; winit requests
                 // another redraw.
-                SurfaceError::Lost | SurfaceError::Outdated => {
-                    renderer.reconfigure_surface();
+                RenderError::Surface(SurfaceError::Lost | SurfaceError::Outdated) => {
+                    surface.reconfigure();
                 }
                 // Not recoverable by retrying.
-                SurfaceError::OutOfMemory => {
+                RenderError::Surface(SurfaceError::OutOfMemory) => {
                     error!("surface out of memory; exiting");
                     event_loop.exit();
                 }
-                SurfaceError::Timeout if was_stalled => {
+                RenderError::Surface(SurfaceError::Timeout) if was_stalled => {
                     tracing::debug!("surface still cannot present; skipping frame");
                 }
-                SurfaceError::Timeout => {
+                RenderError::Surface(SurfaceError::Timeout) => {
                     warn!("surface cannot present; pausing frame pulls until it can");
                 }
-                other @ SurfaceError::Other(_) => warn!(?other, "render failed"),
+                other @ (RenderError::Surface(SurfaceError::Other(_))
+                | RenderError::ReadbackPostShader) => warn!(?other, "render failed"),
             }
         }
         // Cells painted blank because the glyph atlas was full; rendering
         // is damage-driven, so nothing else will dirty those rows.
-        let glyphs_incomplete = renderer.take_glyph_repaint_request();
         if glyphs_incomplete {
             self.redraw.request();
         }

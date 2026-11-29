@@ -122,16 +122,23 @@ alternatives:
   [Windows Terminal](https://github.com/microsoft/terminal/blob/main/src/renderer/atlas/dwrite_helpers.hlsl) does. It
   would match native Windows text more closely at the cost of a second shader path for one platform.
 
-### Offscreen rendering
+### Texture targets and host devices
 
-A renderer can also draw into a texture of its own instead of a window surface, for a consumer with no window that reads
-each frame back as RGBA, such as a recording-to-video converter or a screenshot test. The format is fixed at
-`Rgba8UnormSrgb`, because there is no surface to negotiate one with, and `background_opacity` is ignored, because no
-compositor places the result behind anything.
+A renderer draws into a window surface or into a texture felis owns, and it can run on a device the host built, so a
+client composes the grid into a scene of its own (a title bar, a sidebar, several panes). felis encodes and submits each
+frame in one call, and the host samples the texture in a later submission. The texture holds the bytes a surface of the
+same alpha mode would receive, premultiplication on the sRGB encoding included, so a host that blends in linear light
+converts before compositing.
 
-An offscreen renderer has no post-process chain and refuses a configured shader. The stages' time uniforms read the host
-clock, and the bundled trail shader paints the whole frame until the client's easing loop has driven the trail state, so
-an offscreen frame would depend on when it was rendered rather than on the screen it shows.
+Recording felis's draws into the host's render pass or encoder is the rejected alternative. The instance rings reuse a
+buffer only once the submission that read it has retired, and on unified memory the atlas uploads run as a render pass
+in felis's encoder, so both need felis to own the submission. A host pass also cannot be cleared for felis, and the
+post-process passes cover their whole target.
+
+A readback target, for a consumer that converts frames rather than showing them (a recording-to-video converter, a
+screenshot test), refuses a renderer with a post-process stage. The stages' time uniforms read the host clock, and the
+bundled trail shader paints the whole frame until the client's easing loop has driven the trail state, so a converted
+frame would depend on when it was rendered rather than on the screen it shows.
 
 _Revisit if_ a windowless consumer needs shader-styled frames; the renderer would then take the frame clock and the
 trail state from the caller.
