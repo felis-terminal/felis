@@ -1493,6 +1493,7 @@ dependencies = [
  "felis-shaping",
  "felis-vt",
  "proptest",
+ "proptest-state-machine",
  "raw-window-handle",
  "thiserror 2.0.21",
  "tracing",
