@@ -66,6 +66,7 @@ felis-vt = { workspace = true }
 miniz_oxide = { workspace = true }
 insta = { workspace = true }
 proptest = { workspace = true }
+proptest-state-machine = { workspace = true }
 criterion = { workspace = true }
 serde_json = { workspace = true }
 boon = { workspace = true }
