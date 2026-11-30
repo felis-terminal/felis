@@ -316,6 +316,7 @@ fn a_dropped_glyph_write_leaves_no_slot_another_renderer_draws_without_pixels() 
                     layout: &ImageLayout::new(),
                     viewport: 0,
                     viewport_max: 0,
+                    now: Instant::now(),
                 },
             )
             .expect("an offscreen render has no surface to lose");

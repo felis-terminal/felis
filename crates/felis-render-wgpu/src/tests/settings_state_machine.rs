@@ -248,7 +248,7 @@ fn built(s: &Settings, format: TextureFormat) -> Renderer {
         r.apply_palette_override(i, Some(rgb));
     }
     r.set_reverse_video(s.reverse_video);
-    r.set_window_focused(s.focused);
+    r.set_window_focused(s.focused, Instant::now());
     r.set_cursor_blink_visible(s.blink_visible);
     r.set_selection(s.selection);
     r
@@ -266,6 +266,7 @@ fn frame(r: &mut Renderer, grid: &Grid, alpha: AlphaOutput, (w, h): (u32, u32)) 
                 layout: &ImageLayout::new(),
                 viewport: 0,
                 viewport_max: 0,
+                now: Instant::now(),
             },
         )
         .expect("a texture target has no surface to lose");
@@ -345,7 +346,7 @@ impl StateMachineTest for RendererUnderTest {
             Op::CellScale(i) => {
                 let _ = r.set_cell_scale(CELL_SCALES[i]);
             }
-            Op::Focused(on) => r.set_window_focused(on),
+            Op::Focused(on) => r.set_window_focused(on, Instant::now()),
             Op::BlinkVisible(on) => r.set_cursor_blink_visible(on),
             Op::Selection(sel) => r.set_selection(sel),
             Op::Post(n) => r.set_post_stages(&post_stages(n)),

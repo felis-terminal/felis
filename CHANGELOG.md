@@ -47,6 +47,10 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Changed
 
+- **Library**: `felis-render-wgpu` takes a frame's time from its caller: `FrameInput::now` is the time a post stage's
+  clock reads, `Renderer::set_window_focused` takes the time of the change, and `RendererConfig::clock_origin` pins
+  where `time_s` counts from. A readback target now takes a post-process chain, and `RenderError::ReadbackPostShader` is
+  removed.
 - **Shaders**: post-process contract v3 (`contract_version = 3`). `backbuffer`, `history`, and a stage's output hold
   premultiplied alpha in linear light on every window, and `background` is the straight default background with
   `window.opacity` as its alpha. Opaque windows are unaffected; a user shader on a translucent window composites as

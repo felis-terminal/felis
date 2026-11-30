@@ -933,6 +933,7 @@ fn renderer_config_with(
         font_files: Vec::new(),
         font_files_mode: felis_render_wgpu::FontFilesMode::Replace,
         text_alpha_correction: true,
+        clock_origin: None,
     }
 }
 
