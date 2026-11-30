@@ -38,6 +38,8 @@ fn clipboard_frame(selection: ClipboardSelection, data: &[u8], conn_gen: u64) ->
 
 mod app_events;
 mod cli;
+#[cfg(not(windows))]
+mod gpu_trail;
 mod ime;
 mod lifecycle;
 mod mouse;

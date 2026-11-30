@@ -56,6 +56,8 @@ felis-protocol = { workspace = true }
 felis-transport = { workspace = true }
 felis-vt = { workspace = true }
 proptest = { workspace = true }
+proptest-state-machine = { workspace = true }
+felis-shaping = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

@@ -116,6 +116,8 @@ deny = [
   { crate = "felis-shaping", wrappers = [
     "felis-render-core",
     "felis-render-wgpu",
+    # dev
+    "felis-client",
   ], reason = "edge not in the crate map" },
   { crate = "felis-render-core", wrappers = [
     "felis-render-wgpu",

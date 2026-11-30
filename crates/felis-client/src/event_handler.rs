@@ -3,8 +3,6 @@
 use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
-    cursor_trail::TrailMetrics,
-    frame_clocks::{CursorFacts, WakeInput},
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
 };
@@ -15,7 +13,7 @@ use super::{
     ImageSource, Ime, InputMsg, Instant, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseScrollDelta, Outbox, PipeState, PressRouting, RenderError, Renderer, SearchDirection,
     SearchHitRecord, SearchToClientMsg, SearchUiMode, Selection, SelectionMode, SessionHex,
-    SurfaceError, SurfaceTarget, SwitchState, TrailState, WheelEncoding, WindowEvent, WindowId,
+    SurfaceError, SurfaceTarget, SwitchState, WheelEncoding, WindowEvent, WindowId,
     activation_matches_preview, activation_target, apply_option_as_alt, apply_window_backdrop,
     compose_window_title, daemon_closed_outcome, error, forwarded_press_dismisses_selection,
     grid_change_invalidates_selection, grid_msg_moves_hover_target, ime_commit_bytes, info, input,
@@ -23,6 +21,7 @@ use super::{
     wheel_encoding_for, wheel_pixels_to_rows, wheel_starts_new_stream, wheel_y_ticks,
     wheel_zoom_delta_px, window_attributes,
 };
+use crate::frame_wake;
 use crate::option_compose;
 use crate::window_input::{ImeInput, KeyPress, WheelDelta, WindowInput};
 use crate::winit_keys;
@@ -248,58 +247,23 @@ impl ApplicationHandler<AppEvent> for App {
         if self.a11y.tick(now) {
             self.redraw.request();
         }
-        let grid = self.shadow.screen();
-        let cursor = grid.cursor();
-        let on_screen =
-            self.shadow.viewport() == 0 && cursor.row < grid.rows() && cursor.col < grid.cols();
-        // With no shader the trail clock would arm wake-ups for an
-        // animation no pass draws.
-        let post = self
-            .renderer
-            .as_ref()
-            .filter(|renderer| renderer.has_post_shader())
-            .zip(self.surface.as_ref())
-            .map(|(renderer, surface)| {
-                let (width, height) = surface.size();
-                let metrics = renderer.cell_metrics();
-                TrailMetrics {
-                    viewport_px: [width as f32, height as f32],
-                    cell_px: [metrics.width as f32, metrics.height as f32],
-                }
-            });
-        let input = WakeInput {
-            now,
+        // Before any surface the trail has no viewport to ease across.
+        let size = self.surface.as_ref().map_or((0, 0), SurfaceTarget::size);
+        let shown = frame_wake::Shown {
+            screen: self.shadow.screen(),
+            viewport: self.shadow.viewport(),
             focused: self.window_focused,
             reconnecting: self.reconnecting,
-            cursor: CursorFacts {
-                visible: cursor.visible,
-                on_screen,
-                program_blink: grid.cursor_blink(),
-            },
-            post,
-            other_deadline: self.a11y.announcement_deadline(),
+            size,
         };
-        let (renderer, surface) = (self.renderer.as_ref(), self.surface.as_ref());
-        let wake = self.clocks.wake(&input, || {
-            let (Some(renderer), Some(surface)) = (renderer, surface) else {
-                return [0.0; 4];
-            };
-            renderer.cursor_rect_uv(grid, cursor.row, cursor.col, surface.size())
-        });
-        if let Some(renderer) = self.renderer.as_mut() {
-            if let Some(visible) = wake.blink_visible {
-                renderer.set_cursor_blink_visible(visible);
-            }
-            if let Some(trail) = wake.trail {
-                renderer.set_trail_state(TrailState {
-                    cursor_rect: trail.cursor_rect,
-                    prev_cursor_rect: trail.prev_cursor_rect,
-                    corners_x: trail.corners_x,
-                    corners_y: trail.corners_y,
-                    seconds_since_change: trail.seconds_since_change,
-                });
-            }
-        }
+        let renderer = self.renderer.as_mut().filter(|_| self.surface.is_some());
+        let wake = frame_wake::wake(
+            &mut self.clocks,
+            now,
+            shown,
+            renderer,
+            self.a11y.announcement_deadline(),
+        );
         if wake.redraw {
             self.redraw.request();
         }
