@@ -5,7 +5,7 @@ sidebar:
 ---
 
 When `shader.post` is set, terminal cells render into an offscreen texture that one stage, or a chain of up to 16,
-samples; each stage is a fullscreen WGSL fragment shader against the [Contract v2](#contract-v2) uniforms. Unset, the
+samples; each stage is a fullscreen WGSL fragment shader against the [Contract v3](#contract-v3) uniforms. Unset, the
 cells render straight to the swapchain. A stage redraws only when terminal state changes or an event animation runs,
 unless [`shader.animate = "focused"`](#animation-and-the-frame-clock). The design is in
 [pipeline.md](../explanation/rendering/pipeline.md).
@@ -85,6 +85,17 @@ texture is allocated only for a stage that declares it. It reads as zero on the 
 the stage is reloaded. The history advances only on frames that are drawn: nothing in the contract requests a frame, so
 an effect that decays over time should scale by `time_delta_s` rather than by frame count.
 
+## Alpha
+
+`backbuffer`, `history`, and every stage's output hold linear RGBA with premultiplied alpha: a texel's color is already
+scaled by its alpha. On an opaque window every texel has alpha 1 and the distinction does not arise. On a translucent
+window ([`window.opacity`](config.md#window) below 1) the default background arrives with that alpha, and felis converts
+the last stage's output to what the compositor takes.
+
+A stage that draws a color `c` with coverage `a` over the backbuffer composites as
+`vec4<f32>(c.rgb * a, a) + base * (1.0 - a)`. A color channel above its alpha is clamped to it, and a texel with alpha 0
+reaches the window fully transparent.
+
 ## Params
 
 A stage's `params` table sets the module's WGSL pipeline-overridable constants by name:
@@ -136,7 +147,7 @@ a run restarts it. The run plays whether or not the window has focus. Easing is 
 `duration_ms` is required and accepted in `1..=10000`, and `on` needs at least one entry. A missing or out-of-range
 `duration_ms`, an empty `on`, or an unknown event leaves the stage loaded without animation, with a warning.
 
-## Contract v2
+## Contract v3
 
 Uniform struct fields must be declared in order from the top. Shaders may truncate the struct after the last field read;
 fields must not be reordered or omitted before it.
@@ -182,7 +193,7 @@ struct FelisPostUniforms {
 | `time_s`                                   | Elapsed seconds since window renderer startup, unaffected by stage reloads                         |
 | `time_delta_s`                             | Elapsed seconds since previous frame                                                               |
 | `frame`                                    | Rendered frame sequence number (initial frame is 0)                                                |
-| `contract_version`                         | Contract schema version (currently `2`)                                                            |
+| `contract_version`                         | Contract schema version (currently `3`)                                                            |
 | `cursor_rect`                              | `(x, y, width, height)` in UV of the painted cursor geometry                                       |
 | `prev_cursor_rect`                         | Cursor geometry prior to last movement                                                             |
 | `cursor_color`                             | Effective cursor color in linear RGBA                                                              |
@@ -204,7 +215,8 @@ struct FelisPostUniforms {
 | `animation_progress`                       | Linear progress of this stage's animation: `0` before any start, holding `1` after its end         |
 | `_reserved`                                | Pads the struct to a multiple of 16 bytes; always `0`                                              |
 
-Color values use linear RGBA matching the render target. Spatial coordinates and extents use normalized UV space with
+Color fields are straight (not premultiplied) linear RGBA; `background` carries the configured `window.opacity` as its
+alpha, or 1 where the window cannot be translucent. Spatial coordinates and extents use normalized UV space with
 top-left origin.
 
 ## Animation and the frame clock

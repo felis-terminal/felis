@@ -90,6 +90,9 @@ fn fs_post(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         return base;
     }
 
+    // The backbuffer holds premultiplied alpha, so the trail goes
+    // "over" it: keeping `base.a` would leave a translucent background
+    // with more color than coverage.
     let alpha = clamp(u.trail_color.a, 0.0, 1.0);
-    return vec4<f32>(mix(base.rgb, u.trail_color.rgb, alpha), base.a);
+    return vec4<f32>(u.trail_color.rgb * alpha, alpha) + base * (1.0 - alpha);
 }

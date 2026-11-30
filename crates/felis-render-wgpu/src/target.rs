@@ -47,8 +47,7 @@ impl<'a> From<&'a mut TextureTarget> for RenderTarget<'a> {
 pub(crate) struct TargetSpec {
     pub(crate) format: TextureFormat,
     pub(crate) size: (u32, u32),
-    pub(crate) premultiply: bool,
-    pub(crate) opaque: bool,
+    pub(crate) alpha: AlphaOutput,
     pub(crate) readback: bool,
 }
 
@@ -66,20 +65,18 @@ impl Acquired {
 }
 
 impl RenderTarget<'_> {
-    pub(crate) fn spec(&self) -> TargetSpec {
+    pub(crate) const fn spec(&self) -> TargetSpec {
         match self {
             Self::Surface(s) => TargetSpec {
                 format: s.config.format,
                 size: s.size(),
-                premultiply: s.premultiply,
-                opaque: false,
+                alpha: s.alpha,
                 readback: false,
             },
             Self::Texture(t) => TargetSpec {
                 format: TEXTURE_FORMAT,
                 size: t.size,
-                premultiply: t.alpha == AlphaOutput::Premultiplied,
-                opaque: t.alpha == AlphaOutput::Opaque,
+                alpha: t.alpha,
                 readback: t.readback.is_some(),
             },
         }
@@ -122,7 +119,7 @@ pub struct SurfaceTarget {
     surface: Surface<'static>,
     config: SurfaceConfiguration,
     device: Device,
-    premultiply: bool,
+    alpha: AlphaOutput,
 }
 
 impl SurfaceTarget {
@@ -162,7 +159,11 @@ impl SurfaceTarget {
             surface,
             config,
             device: ctx.device.clone(),
-            premultiply,
+            alpha: match (alpha_mode, premultiply) {
+                (wgpu::CompositeAlphaMode::Opaque, _) => AlphaOutput::Opaque,
+                (_, true) => AlphaOutput::Premultiplied,
+                (_, false) => AlphaOutput::Straight,
+            },
         })
     }
 

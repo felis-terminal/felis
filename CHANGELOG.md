@@ -47,6 +47,13 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Changed
 
+- **Shaders**: post-process contract v3 (`contract_version = 3`). `backbuffer`, `history`, and a stage's output hold
+  premultiplied alpha in linear light on every window, and `background` is the straight default background with
+  `window.opacity` as its alpha. Opaque windows are unaffected; a user shader on a translucent window composites as
+  `docs/reference/shaders.md` "Alpha" states.
+- **Library**: `felis-render-core`'s `ThemeState::new` and `ThemeState::set_output` take a `BgAlpha` naming how the
+  default background carries its alpha, replacing the `premultiply` and `opaque` booleans; `ResolvedTheme::straight_bg`
+  returns the background before premultiplication.
 - **Library**: `felis-render-wgpu` draws on a device the caller may own and into a target it names. `RenderContext`
   holds the device (`RenderContext::new` takes one the host built), `SurfaceTarget` a window surface, and
   `TextureTarget` a texture a host samples or, built with `new_readback`, reads back. `Renderer::new` takes the context
@@ -76,6 +83,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **Shaders**: the bundled cursor trail over a translucent window (`window.opacity` below `1.0`) composites at
+  `trail_color` over the background, raising the window's alpha where it passes, instead of drawing brighter and more
+  opaque than asked on macOS and on Linux compositors that take premultiplied alpha.
 - **Graphics**: a window that attaches while the program sends an image or scrolls one receives the image once and draws
   it at its row, instead of receiving it twice or drawing it a scroll's height further up.
 - **Protocols**: `OSC 22 ; ?` pointer-shape queries are answered, `OSC 22 ; >` pushes every listed shape, and the main
