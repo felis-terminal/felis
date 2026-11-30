@@ -28,6 +28,15 @@ struct Viewport {
 // (docs/explanation/rendering/pipeline.md "Text weight under linear blending").
 override linear_correction: bool = false;
 
+// Set by the renderer: whether the coverage atlas holds four dilation
+// lanes per texel, and the fill grays where macOS font smoothing steps
+// between them (felis_shaping::DILATION_THRESHOLDS).
+override mono_lanes: bool = false;
+override dilation_1: f32 = 1.0;
+override dilation_2: f32 = 1.0;
+override dilation_3: f32 = 1.0;
+override dilation_4: f32 = 1.0;
+
 fn srgb_to_linear(c: f32) -> f32 {
     return select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);
 }
@@ -56,6 +65,27 @@ fn corrected_coverage(coverage: f32, ramp: vec4<f32>) -> f32 {
     }
     let blended = srgb_to_linear(mix(ramp.y, ramp.x, coverage));
     return clamp((blended - ramp.w) / ramp.z, 0.0, 1.0);
+}
+
+// Mirrors felis_render_core::blend::dilation_lane_weights.
+fn lane_weights(fg: vec3<f32>) -> vec4<f32> {
+    if (!mono_lanes) {
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    }
+    let gray = linear_to_srgb(dot(fg, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    if (gray < dilation_1) {
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    }
+    if (gray < dilation_2) {
+        return vec4<f32>(0.0, 1.0, 0.0, 0.0);
+    }
+    if (gray < dilation_3) {
+        return vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    }
+    if (gray < dilation_4) {
+        return vec4<f32>(0.0, 0.0, 0.5, 0.5);
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 
 fn corner_for_vertex(vid: u32) -> vec2<f32> {
@@ -118,6 +148,7 @@ struct FgVsOut {
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) is_color: f32,
     @location(3) @interpolate(flat) ramp: vec4<f32>,
+    @location(4) @interpolate(flat) lanes: vec4<f32>,
 };
 
 @group(1) @binding(0) var atlas_tex: texture_2d<f32>;
@@ -134,6 +165,7 @@ fn fg_vs(@builtin(vertex_index) vid: u32, inst: FgInstance) -> FgVsOut {
     out.color = inst.color;
     out.is_color = inst.is_color;
     out.ramp = coverage_ramp(inst.color.rgb, inst.ground_luminance);
+    out.lanes = lane_weights(inst.color.rgb);
     return out;
 }
 
@@ -149,10 +181,11 @@ fn fg_fs(in: FgVsOut) -> @location(0) vec4<f32> {
         let c = textureSample(color_atlas_tex, atlas_sampler, in.uv);
         return vec4<f32>(c.rgb, c.a * in.color.a);
     }
-    // Mask glyph: the atlas stores 8-bit alpha in the red channel. Tint
-    // by the instance color and modulate the alpha so the bg pass shows
-    // through anti-aliased pixels.
-    let coverage = textureSample(atlas_tex, atlas_sampler, in.uv).r;
+    // Mask glyph: the atlas stores 8-bit coverage, in the red channel or
+    // in four dilation lanes the foreground picks from. Tint by the
+    // instance color and modulate the alpha so the bg pass shows through
+    // anti-aliased pixels.
+    let coverage = dot(textureSample(atlas_tex, atlas_sampler, in.uv), in.lanes);
     let weight = corrected_coverage(coverage, in.ramp);
     return vec4<f32>(in.color.rgb, in.color.a * weight);
 }

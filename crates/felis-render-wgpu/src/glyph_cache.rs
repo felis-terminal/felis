@@ -25,6 +25,16 @@ use crate::{
     texture_upload::{TexelLayout, Texels, TextureUploader},
 };
 
+/// Whether mask glyphs arrive as the four dilation lanes of macOS font
+/// smoothing ([`GlyphPixels::Lanes`]), so the coverage sheet is RGBA.
+pub(crate) const MONO_LANES: bool = cfg!(target_os = "macos");
+
+const MONO_FORMAT: TextureFormat = if MONO_LANES {
+    TextureFormat::Rgba8Unorm
+} else {
+    TextureFormat::R8Unorm
+};
+
 /// Every input that changes a rasterized bitmap, a slot's placement or a
 /// shaped run's glyph ids.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -85,7 +95,7 @@ impl GlyphSheet {
             device,
             upload_mode,
             atlas_side.get(),
-            TextureFormat::R8Unorm,
+            MONO_FORMAT,
             "felis glyph atlas",
         );
         // sRGB RGBA, like the image atlas, so the alpha blend stays
@@ -117,22 +127,28 @@ impl GlyphSheet {
     fn flush_pending_uploads(&mut self, uploader: &mut TextureUploader) {
         let mut written = true;
         for upload in self.index.drain_pending() {
-            let (texture, layout, bytes_per_row) = match &upload.pixels {
-                GlyphPixels::Rgba(_) => (
-                    &self.color_texture,
-                    TexelLayout::Rgba8,
-                    upload.alloc.width * 4,
-                ),
-                GlyphPixels::Coverage(_) => (&self.texture, TexelLayout::R8, upload.alloc.width),
+            let [width, height] = [upload.alloc.width, upload.alloc.height];
+            // A single coverage in a four-lane sheet reads the same in
+            // every lane: nothing but CoreText dilates.
+            let spread: Vec<u8>;
+            let (texture, layout, bytes) = match &upload.pixels {
+                GlyphPixels::Rgba(bytes) => (&self.color_texture, TexelLayout::Rgba8, bytes),
+                // Only macOS rasterizes lanes, and only its sheet is RGBA.
+                GlyphPixels::Lanes(bytes) => (&self.texture, TexelLayout::Rgba8, bytes),
+                GlyphPixels::Coverage(bytes) if MONO_LANES => {
+                    spread = bytes.iter().flat_map(|&v| [v; 4]).collect();
+                    (&self.texture, TexelLayout::Rgba8, &spread)
+                }
+                GlyphPixels::Coverage(bytes) => (&self.texture, TexelLayout::R8, bytes),
             };
             written &= uploader.write(
                 texture,
                 layout,
                 [upload.alloc.x, upload.alloc.y],
-                [upload.alloc.width, upload.alloc.height],
+                [width, height],
                 Texels::Packed {
-                    bytes: upload.pixels.as_bytes(),
-                    bytes_per_row,
+                    bytes,
+                    bytes_per_row: width * layout.bytes(),
                 },
             );
         }

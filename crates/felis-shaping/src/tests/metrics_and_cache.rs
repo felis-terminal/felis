@@ -26,15 +26,27 @@ fn an_ascii_glyph_through_the_shape_cache_is_a_non_blank_bitmap() {
     assert!(!bitmap.is_blank(), "A should have non-zero pixels");
 }
 
-/// A mask glyph comes back as `Coverage`; the renderer routes it to
-/// the `R8` atlas on this tag.
+/// A mask glyph comes back as a mask the renderer tints, not color:
+/// one coverage, or on macOS, where CoreText draws the outline, its
+/// four dilation lanes.
 #[test]
-fn mask_glyph_rasterizes_as_coverage() {
+fn mask_glyph_rasterizes_as_a_mask() {
     let font = font();
     let bitmap = rasterize(&mut Rasterizer::default(), &font, 'A', 16.0);
-    assert!(
-        matches!(bitmap.pixels(), GlyphPixels::Coverage(_)),
-        "ASCII 'A' is a coverage mask, not color",
+    if cfg!(target_os = "macos") {
+        assert!(
+            matches!(bitmap.pixels(), GlyphPixels::Lanes(_)),
+            "ASCII 'A' is four dilation lanes",
+        );
+    } else {
+        assert!(
+            matches!(bitmap.pixels(), GlyphPixels::Coverage(_)),
+            "ASCII 'A' is a coverage mask",
+        );
+    }
+    assert_eq!(
+        bitmap.pixels().as_bytes().len(),
+        (bitmap.width() * bitmap.height()) as usize * bitmap.pixels().bytes_per_pixel(),
     );
 }
 

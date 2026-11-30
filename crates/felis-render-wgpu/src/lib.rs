@@ -1654,6 +1654,15 @@ impl CellPipelines {
             "linear_correction",
             f64::from(u8::from(text_alpha_correction && format.is_srgb())),
         )];
+        let [d1, d2, d3, d4] = felis_shaping::DILATION_THRESHOLDS.map(f64::from);
+        let fg_constants = [
+            linear_correction[0],
+            ("mono_lanes", f64::from(u8::from(glyph_cache::MONO_LANES))),
+            ("dilation_1", d1),
+            ("dilation_2", d2),
+            ("dilation_3", d3),
+            ("dilation_4", d4),
+        ];
         let spec = |layout, vs_entry, fs_entry, buffer_layout, blend, constants| PipelineSpec {
             layout,
             vs_entry,
@@ -1686,7 +1695,7 @@ impl CellPipelines {
                     "fg_fs",
                     fg_instance_layout(),
                     Some(BlendState::ALPHA_BLENDING),
-                    &linear_correction,
+                    &fg_constants,
                 ),
             ),
             deco: build_pipeline(
@@ -2191,6 +2200,44 @@ mod tests {
         for px in frame.as_chunks::<4>().0 {
             let close = px.iter().zip(want).all(|(got, w)| got.abs_diff(w) <= 1);
             assert!(close, "pixel {px:?}, want {want:?}");
+        }
+    }
+
+    /// A mask felis rasterizes itself (box drawing) is one coverage; in a
+    /// four-lane sheet it lands in every lane, so whichever lane the
+    /// foreground reads, a full block covers its cell, under both upload
+    /// paths.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
+    fn a_single_coverage_mask_reads_the_same_in_every_lane() {
+        let instance = new_instance();
+        for mode in [UploadMode::Mapped, UploadMode::Staged] {
+            for (fg, bg, want) in [
+                ("#000000", "#ffffff", [0x00, 0x00, 0x00, 0xFF]),
+                ("#808080", "#000000", [0x80, 0x80, 0x80, 0xFF]),
+                ("#c0c0c0", "#000000", [0xC0, 0xC0, 0xC0, 0xFF]),
+                ("#e0e0e0", "#000000", [0xE0, 0xE0, 0xE0, 0xFF]),
+                ("#ffffff", "#000000", [0xFF, 0xFF, 0xFF, 0xFF]),
+            ] {
+                let cfg = RendererConfig {
+                    theme: ThemeConfig {
+                        fg: Some(fg.to_owned()),
+                        bg: Some(bg.to_owned()),
+                        ..ThemeConfig::default()
+                    },
+                    ..RendererConfig::default()
+                };
+                let mut renderer = offscreen_in_mode(&instance, Some(mode), 8, 8, &cfg);
+                let mut grid = felis_grid::Grid::new(1, 1);
+                felis_vt::Parser::new().advance(&mut grid, "\x1b[?25l\u{2588}".as_bytes());
+                renderer
+                    .render(grid.screen(), &[], &NoImages, &ImageLayout::new(), 0, 0)
+                    .expect("a texture target has no surface to lose");
+                let mut out = Vec::new();
+                renderer.read_frame(&mut out).expect("readback");
+                assert_every_pixel(&out, want);
+            }
         }
     }
 

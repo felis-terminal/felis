@@ -176,8 +176,9 @@ installing.
 - **Rendering**: a combining mark a font has no precomposed glyph for (`q́`) sits on its base at the font's anchor
   instead of the cluster being shrunk into its cell, a mark the font does not cover is left undrawn rather than widening
   the cluster, and an ideographic variation sequence followed by a mark (`葛󠄀́`) draws the variant glyph.
-- **Rendering**: on macOS, text is drawn with the system's font smoothing, so it has Terminal.app's weight instead of
-  looking thin; `AppleFontSmoothing` set to `0` turns the smoothing off, as in other applications.
+- **Rendering**: on macOS, text is drawn with the system's font smoothing, dilated by its own color as native text is,
+  so it has Terminal.app's weight in light and dark themes instead of looking thin; `AppleFontSmoothing` set to `0`
+  turns the smoothing off, as in other applications.
 
 ### Fixed
 

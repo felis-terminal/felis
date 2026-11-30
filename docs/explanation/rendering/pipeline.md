@@ -89,9 +89,9 @@ lighter than in a terminal that blends the encoded values. Fonts are tuned for t
 [`gamma-correct-blending`](https://codeberg.org/dnkl/foot/src/branch/master/doc/foot.ini.5.scd) notes that "many fonts
 have been developed on systems that do not do gamma-correct blending".
 
-So on Linux and Windows the shader remaps the coverage of every mask draw before blending: from the luminances of the
-foreground and the background it takes the coverage at which the linear blend reaches the luminance an sRGB-space blend
-would. Colors still mix in linear space; only the weight moves. This is ghostty's `linear-corrected`
+So the shader remaps the coverage of every mask draw before blending: from the luminances of the foreground and the
+background it takes the coverage at which the linear blend reaches the luminance an sRGB-space blend would. Colors still
+mix in linear space; only the weight moves. This is ghostty's `linear-corrected`
 [`alpha-blending`](https://github.com/ghostty-org/ghostty/blob/main/src/config/Config.zig), the same mapping as kitty's
 `legacy` [`text_composition_strategy`](https://github.com/kovidgoyal/kitty/blob/master/kitty/options/definition.py). A
 mask draw is one whose pixels are a coverage tinted by the foreground; color glyphs, images and backgrounds carry their
@@ -104,9 +104,11 @@ against its own background; what the compositor shows behind the window is outsi
 something other than its cell background (an overhang into a neighbor, an image between the layers, a search highlight,
 a translucent backdrop), only edge pixels differ, and the error is accepted rather than tracked.
 
-macOS keeps plain linear blending, as ghostty does there: CoreText's font smoothing already dilates the mask
-([text-shaping.md](text-shaping.md) "macOS outlines"), and the remap on top over-darkens light themes. The rejected
-alternatives:
+On macOS the remap composes with CoreText's font smoothing, which dilates each glyph by an amount its fill color picks
+([text-shaping.md](text-shaping.md) "macOS outlines"): the mask arrives dilated for the foreground it is drawn in, and
+the remap lands it on the encoded-space blend native text gets. A mask dilated for one fill and blended either way
+cannot match both themes: dilated for white, it is heavier than native in a dark theme without the remap and in a light
+theme with it. The rejected alternatives:
 
 - **Plain linear blending everywhere.** The weight shift above, in both directions at once.
 - **sRGB-space blending.** It matches the fonts' tuning, but mixing encoded values darkens the edge between saturated
@@ -637,9 +639,11 @@ blink once a hostile or careless program sets it.
 
 Glyphs are cell-sized, so felis shelf-packs them into an `R8` mono sheet of `min(2048, max_texture_dimension_2d)` per
 side, floored at 256 because no useful shelf fits below that. The ceiling is 2048 rather than the image atlas's 8192
-because a sheet that size costs 4 MiB against 64 MiB to hold the same thousands of one-cell slots. Color glyphs cost
-four bytes per pixel, so they take a second, `RGBA8` sheet of `min(mono side, 1024)` per side, which at half the mono
-side costs the same bytes and still holds hundreds of emoji.
+because a sheet that size costs 4 MiB against 64 MiB to hold the same thousands of one-cell slots. On macOS the mono
+sheet is `RGBA8`, one dilation lane per channel ([text-shaping.md](text-shaping.md) "macOS outlines"), so it costs 16
+MiB; a mask without lanes fills all four when it is written. Color glyphs cost four bytes per pixel, so they take a
+second, `RGBA8` sheet of `min(mono side, 1024)` per side, which at half the mono side costs the same bytes and still
+holds hundreds of emoji.
 
 Alacritty and Ghostty pack the same way; guillotine and max-rects (WezTerm) buy a density that a grid of one-cell boxes
 does not need. There is no per-glyph eviction, and neither sheet grows: both are recycled whole (on a font / size / DPI
