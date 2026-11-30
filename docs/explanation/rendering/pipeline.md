@@ -519,6 +519,17 @@ The SGR-blink rejection below rests on who triggers the flashing: a remote progr
 user has no lever. A shader flashes only if the user installs one that does, in their own config. The two decisions
 share the axis and do not conflict.
 
+### One alpha representation inside the chain
+
+Every texture a stage reads or writes holds premultiplied alpha in linear light, whatever the target composites, and a
+felis-owned pass at the end of the chain converts to the target's representation when the window is translucent. The
+alternative a contributor reaches for is a uniform naming the target's representation (straight, or premultiplied on the
+sRGB encoding) and leaving the blend to the shader. That puts a branch into every stage for as long as the contract
+lives, and each new target kind (an embedding host's texture, an HDR surface) adds a case every user shader must learn;
+the conversion pass absorbs it once. Straight alpha as the single representation fails differently: a stage that samples
+its neighbors (a blur, a distortion) bleeds the color of transparent texels into opaque ones, which premultiplied texels
+filter without. The conversion costs one fullscreen pass, and only on a translucent window with a chain.
+
 ### Loading and failure
 
 The config names each shader explicitly and says which kind it is, rather than covering both in one string classified by

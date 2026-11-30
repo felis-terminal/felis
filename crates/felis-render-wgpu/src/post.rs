@@ -32,7 +32,7 @@ use felis_render_core::palette::ResolvedTheme;
 
 /// Reported to the shader as `contract_version` so an effect can branch
 /// on a field it is unsure of rather than fail to load.
-pub const CONTRACT_VERSION: u32 = 2;
+pub const CONTRACT_VERSION: u32 = 3;
 
 /// Fragment entry point every post-process shader must define.
 pub const POST_ENTRY_POINT: &str = "fs_post";
@@ -607,7 +607,7 @@ impl PostUniforms {
             mouse.last_press_uv[1],
         ];
         self.mouse_buttons = mouse.buttons;
-        self.background = frame.theme.bg;
+        self.background = frame.theme.straight_bg();
         self.foreground = frame.theme.fg;
         self.selection_bg = felis_render_core::palette::SELECTION_BG;
         self.palette = frame.theme.palette;
@@ -1477,11 +1477,44 @@ mod tests {
                 stage_index: 3,
             },
         );
-        assert_eq!(uniforms.contract_version, 2);
+        assert_eq!(uniforms.contract_version, 3);
         assert_eq!((uniforms.time_whole_s, uniforms.time_fract_s), (7, 0.5));
         assert_eq!(uniforms.focus_change_time_s, 1.0);
         assert_eq!(uniforms.stage_index, 3);
         assert_eq!(uniforms.reserved, [0; 2]);
+    }
+
+    #[test]
+    fn the_background_uniform_is_the_straight_color_under_a_premultiplied_cell_pass() {
+        use felis_render_core::palette::{BgAlpha, Theme, ThemeState};
+        let straight = [0.4, 0.6, 0.8, 0.5];
+        let state = ThemeState::new(
+            &Theme {
+                bg: straight,
+                ..Theme::default()
+            },
+            BgAlpha::PremultipliedLinear,
+        );
+        let mut uniforms = PostUniforms::default();
+        uniforms.write_frame(
+            [640.0, 480.0],
+            &StageInputs {
+                time: PostClock::new(Instant::now()).tick(Instant::now()),
+                frame: PostFrame {
+                    cell_size_px: [8.0, 16.0],
+                    theme: state.resolved(),
+                    cursor_color: [1.0; 4],
+                    cursor_style: CursorStyle::Block,
+                    cursor_visible: true,
+                    focused: true,
+                },
+                trail: TrailState::default(),
+                mouse: MouseState::default(),
+                stage_index: 0,
+            },
+        );
+        assert_eq!(uniforms.background, straight);
+        assert_ne!(state.resolved().bg, straight);
     }
 
     #[test]

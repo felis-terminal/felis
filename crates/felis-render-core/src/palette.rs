@@ -221,37 +221,49 @@ pub struct ThemeState {
     channels: [Option<[u8; 3]>; 3],
     palette: Box<[Option<[u8; 3]>; 256]>,
     reverse_video: bool,
-    premultiply: bool,
-    opaque: bool,
+    output: BgAlpha,
     resolved: ResolvedTheme,
 }
 
+/// How the resolved default background carries its alpha into the
+/// target the cell pass draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BgAlpha {
+    /// The target's alpha is ignored: the background resolves at alpha
+    /// 1 whatever the configured opacity.
+    Opaque,
+    Straight,
+    /// Premultiplied on the sRGB encoding, which is what an OS
+    /// compositor blends.
+    PremultipliedSrgb,
+    /// Premultiplied in linear light, the representation a
+    /// post-process chain works in.
+    PremultipliedLinear,
+}
+
 impl ThemeState {
-    /// `premultiply` is whether the surface composites premultiplied
-    /// alpha, so the resolved default background must be premultiplied.
     #[must_use]
-    pub fn new(theme: &Theme, premultiply: bool) -> Self {
-        Self {
+    pub fn new(theme: &Theme, output: BgAlpha) -> Self {
+        let mut state = Self {
             base: *theme,
             channels: [None; 3],
             palette: Box::new([None; 256]),
             reverse_video: false,
-            premultiply,
-            opaque: false,
-            resolved: resolve_for_surface(theme, premultiply),
-        }
+            output,
+            resolved: ResolvedTheme::new(theme),
+        };
+        state.refresh();
+        state
     }
 
-    /// Retargets the resolved default background: `opaque` forces its
-    /// alpha to 1 whatever the configured opacity, `premultiply` is as in
-    /// [`Self::new`]. `false` when nothing changed, so a caller caching
-    /// colors resolved from [`Self::resolved`] knows whether to drop them.
-    pub fn set_output(&mut self, premultiply: bool, opaque: bool) -> bool {
-        if (self.premultiply, self.opaque) == (premultiply, opaque) {
+    /// Retargets the resolved default background. `false` when nothing
+    /// changed, so a caller caching colors resolved from
+    /// [`Self::resolved`] knows whether to drop them.
+    pub fn set_output(&mut self, output: BgAlpha) -> bool {
+        if self.output == output {
             return false;
         }
-        self.premultiply = premultiply;
-        self.opaque = opaque;
+        self.output = output;
         self.refresh();
         true
     }
@@ -311,31 +323,38 @@ impl ThemeState {
 
     fn refresh(&mut self) {
         let mut theme = effective_theme(&self.base, &self.channels, &self.palette);
-        if self.opaque {
+        if self.output == BgAlpha::Opaque {
             theme.bg[3] = 1.0;
         }
-        self.resolved = resolve_for_surface(&theme, self.premultiply);
+        self.resolved = resolve_for_surface(&theme, self.output);
     }
 }
 
-/// A `PostMultiplied` surface takes the theme as is (the bg pass runs
-/// with blending off). Only `bg` is touched: everything else is alpha
-/// 1.0. The product is taken on the sRGB encoding the compositor blends
-/// in (`docs/explanation/rendering/pipeline.md` "`window.opacity` is
+/// Only `bg` is touched: everything else is alpha 1.0. The sRGB product
+/// is taken on the encoding the compositor blends in
+/// (`docs/explanation/rendering/pipeline.md` "`window.opacity` is
 /// background opacity").
 #[must_use]
-fn premultiplied_bg(mut theme: Theme, premultiply: bool) -> Theme {
-    if premultiply {
-        let a = theme.bg[3];
-        for c in &mut theme.bg[..3] {
-            *c = srgb_to_linear(linear_to_srgb(*c) * a);
+fn premultiplied_bg(mut theme: Theme, output: BgAlpha) -> Theme {
+    let a = theme.bg[3];
+    match output {
+        BgAlpha::Opaque | BgAlpha::Straight => {}
+        BgAlpha::PremultipliedSrgb => {
+            for c in &mut theme.bg[..3] {
+                *c = srgb_to_linear(linear_to_srgb(*c) * a);
+            }
+        }
+        BgAlpha::PremultipliedLinear => {
+            for c in &mut theme.bg[..3] {
+                *c *= a;
+            }
         }
     }
     theme
 }
 
-fn resolve_for_surface(theme: &Theme, premultiply: bool) -> ResolvedTheme {
-    ResolvedTheme::new(&premultiplied_bg(*theme, premultiply)).with_straight_bg(theme.bg)
+fn resolve_for_surface(theme: &Theme, output: BgAlpha) -> ResolvedTheme {
+    ResolvedTheme::new(&premultiplied_bg(*theme, output)).with_straight_bg(theme.bg)
 }
 
 /// Painted on cells holding UAX #9 explicit-formatting characters so a
@@ -557,6 +576,13 @@ impl ResolvedTheme {
     pub const fn clear_color(&self, reverse_video: bool) -> [f32; 4] {
         let rgb = if reverse_video { self.fg } else { self.bg };
         [rgb[0], rgb[1], rgb[2], self.bg[3]]
+    }
+
+    /// The default background as configured, before any
+    /// premultiplication for the target.
+    #[must_use]
+    pub const fn straight_bg(&self) -> [f32; 4] {
+        self.straight_bg
     }
 
     /// The color `bg` is judged against for contrast: the straight
@@ -1114,12 +1140,12 @@ mod tests {
             ..Theme::default()
         };
         assert_eq!(
-            ThemeState::new(&theme, false).clear_rgba(),
+            ThemeState::new(&theme, BgAlpha::Straight).clear_rgba(),
             [0.25, 0.5, 0.75, 0.5]
         );
         assert_eq!(
-            ThemeState::new(&theme, true).clear_rgba(),
-            premultiplied_bg(theme, true).bg
+            ThemeState::new(&theme, BgAlpha::PremultipliedSrgb).clear_rgba(),
+            premultiplied_bg(theme, BgAlpha::PremultipliedSrgb).bg
         );
     }
 
@@ -1130,7 +1156,7 @@ mod tests {
             bg: [0.125, 0.25, 0.375, 0.5],
             ..Theme::default()
         };
-        let mut state = ThemeState::new(&theme, false);
+        let mut state = ThemeState::new(&theme, BgAlpha::Straight);
         state.set_reverse_video(true);
         assert!(state.reverse_video());
         assert_eq!(state.clear_rgba(), [0.75, 0.5, 0.25, 0.5]);
@@ -1144,7 +1170,27 @@ mod tests {
             bg: [0.4, 0.6, 0.8, 0.5],
             ..Theme::default()
         };
-        assert_eq!(premultiplied_bg(theme, false).bg, [0.4, 0.6, 0.8, 0.5]);
+        assert_eq!(
+            premultiplied_bg(theme, BgAlpha::Straight).bg,
+            [0.4, 0.6, 0.8, 0.5]
+        );
+    }
+
+    #[test]
+    fn a_linear_premultiplied_bg_scales_the_linear_color_by_its_alpha() {
+        let theme = Theme {
+            bg: [0.4, 0.6, 0.8, 0.5],
+            ..Theme::default()
+        };
+        assert!(approx(
+            premultiplied_bg(theme, BgAlpha::PremultipliedLinear).bg,
+            [0.2, 0.3, 0.4, 0.5],
+        ));
+        let state = ThemeState::new(&theme, BgAlpha::PremultipliedLinear);
+        assert!(approx(
+            state.resolved().contrast_ground(state.resolved().bg),
+            theme.bg
+        ));
     }
 
     /// `#faf4ed` at 0.8 must store `0.8 × 250, 244, 237`, or the window
@@ -1155,7 +1201,7 @@ mod tests {
             bg: srgb_to_linear_rgba([0xfa, 0xf4, 0xed], 0.8),
             ..Theme::default()
         };
-        let bg = premultiplied_bg(theme, true).bg;
+        let bg = premultiplied_bg(theme, BgAlpha::PremultipliedSrgb).bg;
         let stored = [bg[0], bg[1], bg[2]].map(linear_to_srgb_byte);
         assert_eq!(stored, [200, 195, 190]);
         assert_eq!(bg[3], 0.8);
@@ -1168,9 +1214,12 @@ mod tests {
             bg: [rgb[0], rgb[1], rgb[2], a],
             ..Theme::default()
         };
-        assert_eq!(premultiplied_bg(with_alpha(0.0), true).bg, [0.0; 4]);
+        assert_eq!(
+            premultiplied_bg(with_alpha(0.0), BgAlpha::PremultipliedSrgb).bg,
+            [0.0; 4]
+        );
         assert!(approx(
-            premultiplied_bg(with_alpha(1.0), true).bg,
+            premultiplied_bg(with_alpha(1.0), BgAlpha::PremultipliedSrgb).bg,
             [rgb[0], rgb[1], rgb[2], 1.0],
         ));
     }
@@ -1182,7 +1231,7 @@ mod tests {
             a in 0.0f32..=1.0,
         ) {
             let theme = Theme { bg: [rgb[0], rgb[1], rgb[2], a], ..Theme::default() };
-            let bg = premultiplied_bg(theme, true).bg;
+            let bg = premultiplied_bg(theme, BgAlpha::PremultipliedSrgb).bg;
             for (stored, straight) in bg[..3].iter().zip(rgb) {
                 let want = linear_to_srgb(straight) * a;
                 proptest::prop_assert!(
@@ -1199,7 +1248,7 @@ mod tests {
             bg: srgb_to_linear_rgba(DEFAULT_BG_SRGB, 0.8),
             ..Theme::default()
         };
-        ThemeState::new(&theme, false)
+        ThemeState::new(&theme, BgAlpha::Straight)
     }
 
     #[test]
@@ -1214,11 +1263,11 @@ mod tests {
     #[test]
     fn an_opaque_output_resolves_the_translucent_bg_at_full_alpha() {
         let mut state = translucent_state();
-        assert!(state.set_output(false, true));
+        assert!(state.set_output(BgAlpha::Opaque));
         assert_eq!(state.resolved().bg[3], 1.0);
         assert_eq!(state.clear_rgba()[3], 1.0);
-        assert!(!state.set_output(false, true), "same output: no change");
-        assert!(state.set_output(false, false));
+        assert!(!state.set_output(BgAlpha::Opaque), "same output: no change");
+        assert!(state.set_output(BgAlpha::Straight));
         assert!(approx(state.clear_rgba(), translucent_state().clear_rgba()));
     }
 
@@ -1228,17 +1277,17 @@ mod tests {
             bg: srgb_to_linear_rgba(DEFAULT_BG_SRGB, 0.8),
             ..Theme::default()
         };
-        let mut state = ThemeState::new(&theme, false);
+        let mut state = ThemeState::new(&theme, BgAlpha::Straight);
         state.apply_channel_override(ThemeChannel::Background, Some((0x00, 0xCD, 0x00)));
-        assert!(state.set_output(true, false));
-        let mut built = ThemeState::new(&theme, true);
+        assert!(state.set_output(BgAlpha::PremultipliedSrgb));
+        let mut built = ThemeState::new(&theme, BgAlpha::PremultipliedSrgb);
         built.apply_channel_override(ThemeChannel::Background, Some((0x00, 0xCD, 0x00)));
         assert!(approx(state.resolved().bg, built.resolved().bg));
     }
 
     #[test]
     fn bare_osc_104_clears_palette_overrides_but_keeps_the_channel_ones() {
-        let mut state = ThemeState::new(&Theme::default(), false);
+        let mut state = ThemeState::new(&Theme::default(), BgAlpha::Straight);
         state.apply_channel_override(ThemeChannel::Foreground, Some((0xAB, 0x00, 0x00)));
         state.apply_palette_override(3, Some((0xAA, 0xBB, 0xCC)));
         state.reset_palette_overrides();
@@ -1254,7 +1303,7 @@ mod tests {
 
     #[test]
     fn reset_session_colors_clears_channel_and_palette_overrides() {
-        let mut state = ThemeState::new(&Theme::default(), false);
+        let mut state = ThemeState::new(&Theme::default(), BgAlpha::Straight);
         state.apply_channel_override(ThemeChannel::Foreground, Some((0xAB, 0x00, 0x00)));
         state.apply_channel_override(ThemeChannel::Cursor, Some((0x00, 0x00, 0xEF)));
         state.apply_palette_override(3, Some((0xAA, 0xBB, 0xCC)));
@@ -1276,7 +1325,7 @@ mod tests {
 
     #[test]
     fn a_config_reload_keeps_runtime_overrides_in_force() {
-        let mut state = ThemeState::new(&Theme::default(), false);
+        let mut state = ThemeState::new(&Theme::default(), BgAlpha::Straight);
         state.apply_channel_override(ThemeChannel::Background, Some((0x00, 0xCD, 0x00)));
         state.apply_palette_override(3, Some((0xAA, 0xBB, 0xCC)));
         let mut reloaded = Theme::with_overrides(Some("#101010"), Some("#202020"));

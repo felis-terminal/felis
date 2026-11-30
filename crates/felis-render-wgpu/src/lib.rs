@@ -22,7 +22,7 @@ use felis_render_core::{
     layout::letterbox_origin,
     overlay::{ConfirmOverlay, LinkPreviewOverlay, PreeditOverlay, SearchOverlay},
     painter::{BAR_ELLIPSIS, cursor_rect_px},
-    palette::{Theme, ThemeConfig, ThemeState},
+    palette::{BgAlpha, Theme, ThemeConfig, ThemeState},
 };
 pub use felis_shaping::{AxisSetting, FaceSpec, installed_families};
 use felis_shaping::{CellMetrics, FontStack, ShapingError, StackDescription, StyleFaces};
@@ -348,6 +348,8 @@ pub struct Renderer {
     width: u32,
     height: u32,
     theme: ThemeState,
+    /// The alpha representation of the target the last frame drew.
+    output: AlphaOutput,
     /// Set from the moment a frame locks its glyph sheet until it submits.
     broken: bool,
     glyph_repaint_pending: bool,
@@ -604,16 +606,21 @@ impl Renderer {
 
         // A refused shader is not a refused window: drop that stage, as a
         // live reload does.
+        let output = AlphaOutput::Straight;
         let post = PostChain::new(
             &device,
             format,
+            output,
             upload_mode,
             (width, height),
             &cfg.post_stages,
             &mut log_refused_stage,
         );
 
-        let theme = ThemeState::new(&Theme::from_config(&cfg.theme), false);
+        let theme = ThemeState::new(
+            &Theme::from_config(&cfg.theme),
+            bg_alpha(output, post.is_some()),
+        );
 
         let cells = RowCache::new(device.limits().max_buffer_size);
         Self {
@@ -623,6 +630,7 @@ impl Renderer {
             width,
             height,
             theme,
+            output,
             broken: false,
             glyph_repaint_pending: false,
             glyph_atlas_thrash_logged: false,
@@ -699,19 +707,33 @@ impl Renderer {
             PostChain::new(
                 &self.device,
                 self.format,
+                self.output,
                 self.upload_mode,
                 (self.width, self.height),
                 &self.post_sources,
                 &mut log_refused_stage,
             )
         };
+        self.sync_theme_output();
+    }
+
+    fn sync_theme_output(&mut self) {
+        if self
+            .theme
+            .set_output(bg_alpha(self.output, self.post.is_some()))
+        {
+            self.cells.invalidate();
+        }
     }
 
     /// Follows the target: a format change rebuilds the pipelines and the
-    /// post chain, a size change resizes the chain, and an alpha change
-    /// re-resolves the theme, whose default background reaches cell
-    /// instances, not just the clear color.
+    /// post chain, as an alpha change does the chain, whose finishing pass
+    /// converts to the target's alpha; a size change resizes the chain.
+    /// An alpha change also re-resolves the theme, whose default
+    /// background reaches cell instances, not just the clear color.
     fn adopt(&mut self, spec: TargetSpec) {
+        let alpha_changed = spec.alpha != self.output;
+        self.output = spec.alpha;
         if spec.format != self.format {
             self.format = spec.format;
             self.pipelines = CellPipelines::new(
@@ -722,15 +744,16 @@ impl Renderer {
             );
             (self.width, self.height) = spec.size;
             self.rebuild_post_chain();
+        } else if alpha_changed && self.post.is_some() {
+            (self.width, self.height) = spec.size;
+            self.rebuild_post_chain();
         } else if spec.size != (self.width, self.height) {
             (self.width, self.height) = spec.size;
             if let Some(post) = self.post.as_mut() {
                 post.resize(&self.device, self.width, self.height);
             }
         }
-        if self.theme.set_output(spec.premultiply, spec.opaque) {
-            self.cells.invalidate();
-        }
+        self.sync_theme_output();
     }
 
     /// (Re)starts the animation of the stage at `stage` in the slice
@@ -1470,6 +1493,17 @@ impl Renderer {
                 },
             );
         }
+    }
+}
+
+/// A post-process chain composites in linear premultiplied alpha and
+/// converts at its end, so the cell pass under it draws that.
+const fn bg_alpha(output: AlphaOutput, post_chain: bool) -> BgAlpha {
+    match (output, post_chain) {
+        (AlphaOutput::Opaque, _) => BgAlpha::Opaque,
+        (_, true) => BgAlpha::PremultipliedLinear,
+        (AlphaOutput::Straight, false) => BgAlpha::Straight,
+        (AlphaOutput::Premultiplied, false) => BgAlpha::PremultipliedSrgb,
     }
 }
 
