@@ -26,10 +26,10 @@ use felis_client_core::{
     action::{Action, ClipboardScope, IpcAction, SwitchDirection},
     config,
     config::{Backdrop, BuiltinShader, GUI_CLIENT_ID, PostShaderChoice, compose_window_title},
-    config_watcher, cursor_blink, cursor_trail,
+    config_watcher, cursor_blink,
     doctor::{ClipboardProbe, FontsProbe, GpuProbe, PROBE_VERSION, ProbeReport},
     font_families::{FAMILIES_PROBE_VERSION, FamiliesOutcome, FamiliesProbe, Family, Style},
-    launch_args,
+    frame_clocks, launch_args,
     pipe::StagedRegion,
     pull, reconnector_for_target, redraw,
     roster::{RingKey, pick_switch_target},
@@ -1345,9 +1345,6 @@ struct App {
     /// "Demand-driven emission"); inert unless the connection's `Hello`
     /// stated `pull_paced`.
     pull: pull::PullScheduler,
-    /// Owned by the window, not the connection: a reconnect rebuilds
-    /// `pull` but leaves the surface as unpresentable as it was.
-    present_retry: pull::PresentRetry,
     /// REQ-607; the wire surface is shared with the CLI's `sessions
     /// search` (docs/reference/ipc.md "CLI clients").
     search: SearchUi,
@@ -1392,19 +1389,9 @@ struct App {
     /// [`a11y::ANNOUNCES_OUTPUT`]; a field so tests on any platform can
     /// drive the opt-in.
     announce_output: bool,
-    cursor_blink: cursor_blink::BlinkClock,
-    /// Retained so a live `reload_config` can reconfigure `cursor_blink`.
+    clocks: frame_clocks::FrameClocks,
+    /// Retained so a live `reload_config` can reconfigure the blink clock.
     cursor_cfg: config::CursorConfig,
-    /// Runs only while a post-process shader is loaded; drops its
-    /// `WaitUntil` deadline the moment the trail settles, which keeps an
-    /// idle window at zero frames.
-    cursor_trail: cursor_trail::TrailClock,
-    /// Off unless `shader.animate`; see `shader_clock.rs` for why this is
-    /// the one clock nothing arms.
-    shader_clock: shader_clock::ShaderClock,
-    /// Event-bounded post-stage animations; runs focused or not, but only
-    /// until each run's known end.
-    stage_animations: shader_events::StageAnimations,
     /// Physical window pixels, `None` outside the window. Distinct from
     /// [`Self::cursor_px`]: the shader contract wants the window, not the
     /// grid.
@@ -1506,7 +1493,6 @@ impl App {
             scale_factor: 1.0,
             redraw: redraw::RedrawScheduler::new(),
             pull: pull::PullScheduler::new(link.pull_enabled),
-            present_retry: pull::PresentRetry::default(),
             search: SearchUi::default(),
             pending_confirm: None,
             notice: None,
@@ -1517,21 +1503,17 @@ impl App {
             window_focused: true,
             a11y: a11y::A11yTree::default(),
             announce_output: a11y::ANNOUNCES_OUTPUT,
-            cursor_blink: cursor_blink::BlinkClock::new(
-                startup.cursor_cfg.blink,
-                startup.cursor_cfg.blink_interval_ms,
+            clocks: frame_clocks::FrameClocks::new(
+                cursor_blink::BlinkClock::new(
+                    startup.cursor_cfg.blink,
+                    startup.cursor_cfg.blink_interval_ms,
+                    Instant::now(),
+                ),
+                shader_clock::ShaderClock::new(startup.shader_cfg.animate, Instant::now()),
+                shader_events::StageAnimations::new(startup.post_animations, Instant::now()),
                 Instant::now(),
             ),
             cursor_cfg: startup.cursor_cfg,
-            cursor_trail: cursor_trail::TrailClock::new(Instant::now()),
-            shader_clock: shader_clock::ShaderClock::new(
-                startup.shader_cfg.animate,
-                Instant::now(),
-            ),
-            stage_animations: shader_events::StageAnimations::new(
-                startup.post_animations,
-                Instant::now(),
-            ),
             pointer_px: None,
             last_press_px: None,
             smoke: smoke::Smoke::from_env(),

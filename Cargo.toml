@@ -220,6 +220,7 @@ conpty-bin-vendored = "=1.25.2609300030"
 getrandom = "0.4"
 
 proptest = "1"
+proptest-state-machine = "0.9"
 insta = { version = "1", features = ["yaml"] }
 tempfile = "3"
 criterion = { version = "0.8", default-features = false }

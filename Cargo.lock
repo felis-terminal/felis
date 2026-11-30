@@ -1364,6 +1364,7 @@ dependencies = [
  "insta",
  "miniz_oxide 0.9.1",
  "proptest",
+ "proptest-state-machine",
  "prost",
  "rustix 1.1.6",
  "schemars",
@@ -3102,6 +3103,15 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "proptest-state-machine"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76fe42bc434fdb72020f41a6e9dbc6d29fdcc3ac43fb3470dba5147039cf5220"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

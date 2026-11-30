@@ -80,6 +80,9 @@ impl TrailClock {
         let was_animating = self.animating;
         let Some(target) = target else {
             self.snap_to(self.cursor_rect);
+            // The cursor may move while unpainted; the next sighting
+            // starts settled there instead of trailing from here.
+            self.seeded = false;
             self.animating = false;
             self.updated_at = now;
             return was_animating;
@@ -101,15 +104,26 @@ impl TrailClock {
             self.changed_at = now;
         }
 
-        if self.animating || self.moved_far_enough(metrics) {
+        if self.animating {
             let dt = now.saturating_duration_since(self.updated_at).as_secs_f32();
             self.ease(dt);
-        } else {
+        } else if !self.moved_far_enough(metrics) {
             self.snap_to(self.cursor_rect);
         }
+        // A trail starting this frame does not ease yet: `updated_at` is
+        // the loop's last wake, which after an idle window is long before
+        // the move, and easing by that gap lands the corners on the
+        // cursor in the frame that first sees the jump.
         self.updated_at = now;
         self.animating = self.any_corner_off(metrics);
         self.animating || was_animating
+    }
+
+    /// Nothing follows the cursor for a while (no chain is loaded): the
+    /// next sighting starts settled wherever the cursor is then.
+    pub const fn forget(&mut self) {
+        self.seeded = false;
+        self.animating = false;
     }
 
     pub fn geometry(&self, now: Instant) -> TrailGeometry {
@@ -297,6 +311,23 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_after_an_idle_window_starts_from_the_old_cursor() {
+        let t0 = Instant::now();
+        let mut c = TrailClock::new(t0);
+        let from = cell_rect(0.0, 0.0);
+        c.update(t0, Some(from), metrics());
+        let seen = t0 + Duration::from_secs(5);
+        assert!(c.update(seen, Some(cell_rect(20.0, 40.0)), metrics()));
+        let geometry = c.geometry(seen);
+        assert_eq!(
+            (geometry.corners_x, geometry.corners_y),
+            corner_targets(from),
+            "the frame that first sees the jump draws the whole trail",
+        );
+        assert_eq!(c.next_deadline(), Some(seen + FRAME_INTERVAL));
+    }
+
+    #[test]
     fn the_frame_after_settling_still_repaints() {
         let t0 = Instant::now();
         let mut c = TrailClock::new(t0);
@@ -401,6 +432,20 @@ mod tests {
         assert!(c.next_deadline().is_none());
         let g = c.geometry(t0 + FRAME_INTERVAL * 2);
         assert!((g.corners_x[2] - g.cursor_rect[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_cursor_that_moved_while_hidden_reappears_settled() {
+        let t0 = Instant::now();
+        let mut c = TrailClock::new(t0);
+        c.update(t0, Some(cell_rect(0.0, 0.0)), metrics());
+        c.update(t0 + FRAME_INTERVAL, None, metrics());
+        let shown = t0 + Duration::from_secs(2);
+        let there = cell_rect(20.0, 40.0);
+        assert!(!c.update(shown, Some(there), metrics()));
+        assert!(c.next_deadline().is_none());
+        let g = c.geometry(shown);
+        assert_eq!((g.corners_x, g.corners_y), corner_targets(there));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 #[cfg(feature = "json")]
 mod json_protocol;
 mod proptest_cluster_convergence;
+mod proptest_frame_clocks;
 mod proptest_row_delta_batch;
 mod rehydration_snapshot;
 #[cfg(all(unix, feature = "daemon-tests", feature = "json"))]

@@ -67,8 +67,11 @@ explanation page states each contract. `just test` runs them with the rest of th
 Tool: proptest (<https://github.com/proptest-rs/proptest>).
 
 Property tests state algebraic invariants over arbitrary input, such as parser and driver totality (any bytes produce
-well-formed events or a typed error, never a panic). By convention they live in a crate's integration-test tree
-(`crates/<crate>/tests/it/proptest_*.rs`) and run under `just test`.
+well-formed events or a typed error, never a panic). A stateful property test (proptest-state-machine,
+<https://github.com/proptest-rs/proptest/tree/main/proptest-state-machine>) drives a component through arbitrary
+sequences of operations and checks it against a reference model after each one, shrinking a failure to its shortest
+sequence. By convention they live in a crate's integration-test tree (`crates/<crate>/tests/it/proptest_*.rs`) and run
+under `just test`.
 
 ## Fuzzing
 

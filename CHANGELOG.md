@@ -83,6 +83,12 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **Shaders**: the cursor trail draws for a jump that follows an idle moment, such as a program moving the cursor on its
+  own, instead of landing on the cursor in the frame that first shows the move. A cursor that moved while hidden, or
+  while no post-process shader was loaded, reappears without a trail from where it was before.
+- **Cursor**: a hidden, scrolled-back or unfocused caret no longer wakes the window to blink under
+  `cursor.blink = "always"`, and a caret that starts blinking (a program's `DECSCUSR`, or a return to the live viewport)
+  shows a full on phase first instead of turning off at once.
 - **Shaders**: the bundled cursor trail over a translucent window (`window.opacity` below `1.0`) composites at
   `trail_color` over the background, raising the window's alpha where it passes, instead of drawing brighter and more
   opaque than asked on macOS and on Linux compositors that take premultiplied alpha.
