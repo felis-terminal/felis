@@ -1803,6 +1803,8 @@ mod tests {
     use super::*;
 
     #[cfg(not(windows))]
+    mod settings_state_machine;
+    #[cfg(not(windows))]
     mod shared_sheets;
 
     /// REQ-705 / REQ-1005: sides are `min(ceiling, adapter max 2D)`; a

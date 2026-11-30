@@ -344,6 +344,31 @@ impl TextureTarget {
     }
 }
 
+/// For a test comparing frames drawn through a post chain or into a
+/// translucent target, neither of which [`TextureTarget::new_readback`]
+/// takes.
+#[cfg(all(test, not(windows)))]
+impl TextureTarget {
+    pub(crate) fn new_copyable(
+        ctx: &RenderContext,
+        width: u32,
+        height: u32,
+        alpha: AlphaOutput,
+    ) -> Self {
+        let mut target = Self::build(ctx, width, height, alpha, true);
+        target.readback = None;
+        target
+    }
+
+    /// The bytes as stored, alpha included.
+    pub(crate) fn copy_frame(&mut self, out: &mut Vec<u8>) -> Result<(), crate::ReadFrameError> {
+        self.readback = Some(Readback { staging: None });
+        let copied = self.read_frame(out);
+        self.readback = None;
+        copied
+    }
+}
+
 fn create_texture(
     device: &Device,
     (width, height): (u32, u32),

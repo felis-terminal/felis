@@ -22,6 +22,7 @@ thiserror = { workspace = true }
 felis-shaping = { workspace = true, features = ["testing"] }
 felis-render-core = { workspace = true, features = ["testing"] }
 proptest = { workspace = true }
+proptest-state-machine = { workspace = true }
 felis-vt = { workspace = true }
 criterion = { workspace = true }
 wgpu = { workspace = true, features = ["noop"] }
