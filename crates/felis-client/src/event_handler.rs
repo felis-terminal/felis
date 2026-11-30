@@ -369,7 +369,7 @@ impl App {
                     self.a11y.drop_pending_announcements();
                 }
                 if let Some(renderer) = self.renderer.as_mut() {
-                    renderer.set_window_focused(focused);
+                    renderer.set_window_focused(focused, Instant::now());
                 }
                 // Solid-on so a re-focused window shows the caret at once.
                 if focused {
@@ -1357,6 +1357,7 @@ impl App {
                 layout: &self.image_layout,
                 viewport: self.shadow.viewport(),
                 viewport_max: self.shadow.viewport_max(),
+                now: Instant::now(),
             },
         );
         // Whatever the outcome: the renderer took the rows into its
@@ -1391,9 +1392,9 @@ impl App {
                 RenderError::Surface(SurfaceError::Timeout) => {
                     warn!("surface cannot present; pausing frame pulls until it can");
                 }
-                other @ (RenderError::Surface(SurfaceError::Other(_))
-                | RenderError::ReadbackPostShader
-                | RenderError::Poisoned) => warn!(?other, "render failed"),
+                other @ (RenderError::Surface(SurfaceError::Other(_)) | RenderError::Poisoned) => {
+                    warn!(?other, "render failed");
+                }
             }
         }
         // Cells painted blank because the glyph atlas was full; rendering

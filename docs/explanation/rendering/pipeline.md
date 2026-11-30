@@ -146,12 +146,11 @@ after the walk, is the rejected alternative: a reset by another renderer reuses 
 unsubmitted frame still samples, and the reset's uploads would reach the queue ahead of that frame's draws.
 
 A readback target, for a consumer that converts frames rather than showing them (a recording-to-video converter, a
-screenshot test), refuses a renderer with a post-process stage. The stages' time uniforms read the host clock, and the
-bundled trail shader paints the whole frame until the client's easing loop has driven the trail state, so a converted
-frame would depend on when it was rendered rather than on the screen it shows.
-
-_Revisit if_ a windowless consumer needs shader-styled frames; the renderer would then take the frame clock and the
-trail state from the caller.
+screenshot test), takes a post-process chain, because no stage input comes from a clock the renderer reads itself: the
+caller gives each frame its time (`FrameInput::now`), may pin the origin `time_s` counts from
+(`RendererConfig::clock_origin`), and drives the trail state, without which the bundled trail paints the whole frame. A
+converted sequence then repeats on every run. A single frame need not: a stage that declares `history` reads its
+previous output.
 
 ### One instance buffer per draw tier
 

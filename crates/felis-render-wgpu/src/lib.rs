@@ -141,8 +141,6 @@ pub enum RenderError {
     Surface(#[from] SurfaceError),
     /// Stage uniforms read the host clock, so a frame read back for
     /// conversion would depend on when it was rendered.
-    #[error("a readback target takes no post-process stage")]
-    ReadbackPostShader,
     /// A panic interrupted an earlier frame between its glyph uploads and
     /// their submission; the renderer never draws again, and the host
     /// builds another.
@@ -184,6 +182,8 @@ pub struct FrameInput<'a, I: ImageSource> {
     pub layout: &'a ImageLayout,
     pub viewport: u32,
     pub viewport_max: u32,
+    /// The time the frame shows: what a post stage's clock reads.
+    pub now: Instant,
 }
 
 // By hand: a derive would demand `I: Copy`, and `images` is a reference.
@@ -242,6 +242,10 @@ pub struct RendererConfig {
     /// linear blending"). Honored only on an sRGB target, the one that
     /// blends in linear space.
     pub text_alpha_correction: bool,
+    /// Where a post stage's `time_s` counts from; `None` is the
+    /// renderer's construction. A caller that needs the same frames on
+    /// every run pins it.
+    pub clock_origin: Option<Instant>,
 }
 
 /// How [`RendererConfig::font_files`] relate to the system's fonts.
@@ -680,7 +684,7 @@ impl Renderer {
             image_scratch_above: Vec::new(),
             post,
             post_sources: cfg.post_stages.clone(),
-            post_clock: PostClock::new(Instant::now()),
+            post_clock: PostClock::new(cfg.clock_origin.unwrap_or_else(Instant::now)),
             trail_state: TrailState::default(),
             mouse_state: MouseState::default(),
             last_counts: None,
@@ -896,9 +900,11 @@ impl Renderer {
         self.cells.invalidate();
     }
 
-    pub fn set_window_focused(&mut self, focused: bool) {
+    /// `at` is the time of the focus change, on the clock frames' `now`
+    /// reads.
+    pub const fn set_window_focused(&mut self, focused: bool, at: Instant) {
         if self.window_focused != focused {
-            self.post_clock.focus_changed(Instant::now());
+            self.post_clock.focus_changed(at);
         }
         self.window_focused = focused;
     }
@@ -961,9 +967,6 @@ impl Renderer {
     ) -> Result<RenderOutcome, RenderError> {
         let mut target = target.into();
         let spec = target.spec();
-        if spec.readback && !self.post_sources.is_empty() {
-            return Err(RenderError::ReadbackPostShader);
-        }
         // Its uploader may hold writes for slots a reset has handed out
         // since; encoding them would overwrite another renderer's glyphs.
         if self.broken {
@@ -977,6 +980,7 @@ impl Renderer {
             layout,
             viewport,
             viewport_max,
+            now,
         } = input;
         let sheet = self.glyphs.sheet();
         let mut sheet = lock_sheet(&sheet);
@@ -1032,7 +1036,7 @@ impl Renderer {
         let view = acquired.view();
         let cell_target = self.post.as_ref().map_or(view, PostChain::cell_target);
         self.encode_cell_pass(&mut encoder, cell_target, &counts);
-        self.encode_post_pass(&mut encoder, view, screen, metrics, viewport);
+        self.encode_post_pass(&mut encoder, view, screen, metrics, viewport, now);
         let submission = self.queue.submit(std::iter::once(encoder.finish()));
         drop(sheet);
         self.broken = false;
@@ -1458,9 +1462,10 @@ impl Renderer {
         screen: &ScreenBuffer,
         metrics: CellMetrics,
         viewport: u32,
+        now: Instant,
     ) {
         let theme = self.theme.resolved();
-        let time = self.post_clock.tick(Instant::now());
+        let time = self.post_clock.tick(now);
         if let Some(post) = self.post.as_mut() {
             let cursor = screen.cursor();
             let cursor_visible = cursor.visible
@@ -1980,6 +1985,7 @@ mod tests {
                         layout,
                         viewport,
                         viewport_max,
+                        now: Instant::now(),
                     },
                 )
                 .map(|_| ())
@@ -2058,21 +2064,6 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn a_readback_target_refuses_a_renderer_with_a_post_stage() {
-        let mut renderer = offscreen_on(&noop_instance(), 8, 8, &RendererConfig::default());
-        renderer.set_post_stages(&[trail_stage()]);
-        let grid = felis_grid::Grid::new(1, 1);
-        assert!(matches!(
-            renderer.render(grid.screen(), &[], &NoImages, &ImageLayout::new(), 0, 0),
-            Err(RenderError::ReadbackPostShader)
-        ));
-        renderer.set_post_stages(&[]);
-        assert!(!renderer.has_post_shader());
-        render_blank(&mut renderer, 1, 1);
-    }
-
-    #[cfg(not(windows))]
-    #[test]
     fn an_interactive_texture_target_runs_post_stages() {
         let ctx = test_context(&noop_instance(), None);
         let cfg = RendererConfig {
@@ -2090,9 +2081,135 @@ mod tests {
             layout: &ImageLayout::new(),
             viewport: 0,
             viewport_max: 0,
+            now: Instant::now(),
         };
         let outcome = renderer.render(&mut target, input).expect("rendered");
         assert!(!outcome.repaint);
+    }
+
+    /// A stage whose red channel is `time_s / 8`, so a readback shows
+    /// which time the frame was given.
+    fn clock_stage() -> PostStageSource {
+        let contract = &TRAIL_SHADER_SOURCE[..TRAIL_SHADER_SOURCE
+            .find("@fragment")
+            .expect("the trail declares a fragment stage")];
+        test_gpu::stage_source(
+            "clock",
+            &format!(
+                "{contract}@fragment\nfn fs_post(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {{\n    \
+                 let base = textureSample(backbuffer, backbuffer_sampler, uv);\n    \
+                 return vec4<f32>(u.time_s / 8.0, base.g, base.b, 1.0);\n}}\n"
+            ),
+        )
+    }
+
+    fn read_at(
+        renderer: &mut Renderer,
+        ctx: &RenderContext,
+        grid: &felis_grid::Grid,
+        now: Instant,
+    ) -> Vec<u8> {
+        let mut target = TextureTarget::new_readback(ctx, 32, 32);
+        let _ = renderer
+            .render(
+                &mut target,
+                FrameInput {
+                    screen: grid.screen(),
+                    dirty_images: &[],
+                    images: &NoImages,
+                    layout: &ImageLayout::new(),
+                    viewport: 0,
+                    viewport_max: 0,
+                    now,
+                },
+            )
+            .expect("a texture target has no surface to lose");
+        let mut out = Vec::new();
+        target.read_frame(&mut out).expect("readback");
+        out
+    }
+
+    /// Two renderers given one clock origin and one frame time draw the
+    /// same bytes through a time-reading stage, and a later time draws
+    /// another frame: nothing but the caller's clock reaches the stage.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
+    fn a_readback_through_a_stage_shows_the_time_the_caller_gave() {
+        let ctx = test_context(&new_instance(), None);
+        let origin = Instant::now();
+        let cfg = RendererConfig {
+            post_stages: vec![clock_stage()],
+            clock_origin: Some(origin),
+            ..RendererConfig::default()
+        };
+        let grid = felis_grid::Grid::new(1, 1);
+        let at = origin + Duration::from_secs(2);
+        let first = read_at(
+            &mut test_renderer(&ctx, &cfg, TextureFormat::Rgba8UnormSrgb),
+            &ctx,
+            &grid,
+            at,
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        let again = read_at(
+            &mut test_renderer(&ctx, &cfg, TextureFormat::Rgba8UnormSrgb),
+            &ctx,
+            &grid,
+            at,
+        );
+        assert_eq!(first, again);
+        let later = read_at(
+            &mut test_renderer(&ctx, &cfg, TextureFormat::Rgba8UnormSrgb),
+            &ctx,
+            &grid,
+            origin + Duration::from_secs(6),
+        );
+        assert!(later[0] > first[0], "{} after {}", later[0], first[0]);
+    }
+
+    /// A trail mid-flight composites into a readback frame where the
+    /// caller's trail state puts it, and nowhere else.
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "needs a GPU adapter; `just test-gpu` runs it on lavapipe"]
+    fn a_readback_draws_the_trail_the_caller_eased() {
+        let ctx = test_context(&new_instance(), None);
+        let cfg = RendererConfig {
+            theme: ThemeConfig {
+                bg: Some("#000000".to_owned()),
+                cursor: Some("#ff0000".to_owned()),
+                ..ThemeConfig::default()
+            },
+            post_stages: vec![trail_stage()],
+            clock_origin: Some(Instant::now()),
+            ..RendererConfig::default()
+        };
+        let mut renderer = test_renderer(&ctx, &cfg, TextureFormat::Rgba8UnormSrgb);
+        let grid = felis_grid::Grid::new(1, 1);
+        let cursor_rect = renderer.cursor_rect_uv(grid.screen(), 0, 0, (32, 32));
+        // A quad from the cursor's left edge to the frame's right edge,
+        // across the cursor's rows.
+        let (top, bottom) = (cursor_rect[1], cursor_rect[1] + cursor_rect[3]);
+        renderer.set_trail_state(TrailState {
+            cursor_rect,
+            prev_cursor_rect: cursor_rect,
+            corners_x: [0.0, 1.0, 1.0, 0.0],
+            corners_y: [top, top, bottom, bottom],
+            seconds_since_change: 0.0,
+        });
+        let frame = read_at(&mut renderer, &ctx, &grid, Instant::now());
+        let at = |uv: [f32; 2]| {
+            let (x, y) = ((uv[0] * 32.0) as usize, (uv[1] * 32.0) as usize);
+            frame[(y * 32 + x) * 4..][..4].to_vec()
+        };
+        let mid_row = f32::midpoint(top, bottom);
+        assert_eq!(
+            at([0.95, mid_row]),
+            vec![0xFF, 0, 0, 0xFF],
+            "inside the trail, off the cursor"
+        );
+        assert_eq!(at([0.95, 0.95]), vec![0, 0, 0, 0xFF], "below the trail");
     }
 
     #[cfg(not(windows))]
@@ -2148,12 +2265,13 @@ mod tests {
             let mut clock = r.post_clock;
             clock.tick(Instant::now()).focus_change_time_s
         };
-        renderer.set_window_focused(true);
+        let t0 = Instant::now();
+        renderer.set_window_focused(true, t0 + Duration::from_secs(1));
         assert_eq!(stamp(&renderer), 0.0, "already focused: no edge");
-        renderer.set_window_focused(false);
+        renderer.set_window_focused(false, t0 + Duration::from_secs(2));
         let blurred = stamp(&renderer);
         assert!(blurred > 0.0);
-        renderer.set_window_focused(false);
+        renderer.set_window_focused(false, t0 + Duration::from_secs(3));
         assert_eq!(stamp(&renderer), blurred, "still blurred: no edge");
     }
 
@@ -2319,6 +2437,7 @@ mod tests {
                     layout: &ImageLayout::new(),
                     viewport: 0,
                     viewport_max: 0,
+                    now: Instant::now(),
                 },
             )
             .expect("rendered");

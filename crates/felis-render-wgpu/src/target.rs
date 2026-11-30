@@ -48,7 +48,6 @@ pub(crate) struct TargetSpec {
     pub(crate) format: TextureFormat,
     pub(crate) size: (u32, u32),
     pub(crate) alpha: AlphaOutput,
-    pub(crate) readback: bool,
 }
 
 pub(crate) enum Acquired {
@@ -71,13 +70,11 @@ impl RenderTarget<'_> {
                 format: s.config.format,
                 size: s.size(),
                 alpha: s.alpha,
-                readback: false,
             },
             Self::Texture(t) => TargetSpec {
                 format: TEXTURE_FORMAT,
                 size: t.size,
                 alpha: t.alpha,
-                readback: t.readback.is_some(),
             },
         }
     }
@@ -268,9 +265,10 @@ impl TextureTarget {
     }
 
     /// An opaque target [`Self::read_frame`] can copy out, for a consumer
-    /// that converts frames rather than showing them. A renderer with a
-    /// post-process stage refuses it: stage uniforms read the host clock,
-    /// so a converted frame would depend on when it was rendered.
+    /// that converts frames rather than showing them. Frames through a
+    /// post-process stage repeat only when the caller pins
+    /// [`crate::RendererConfig::clock_origin`] and each frame's
+    /// [`crate::FrameInput::now`].
     #[must_use]
     pub fn new_readback(ctx: &RenderContext, width: u32, height: u32) -> Self {
         Self::build(ctx, width, height, AlphaOutput::Opaque, true)
