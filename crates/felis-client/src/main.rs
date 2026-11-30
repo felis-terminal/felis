@@ -932,7 +932,7 @@ fn renderer_config_with(
         post_stages,
         font_files: Vec::new(),
         font_files_mode: felis_render_wgpu::FontFilesMode::Replace,
-        text_alpha_correction: !cfg!(target_os = "macos"),
+        text_alpha_correction: true,
     }
 }
 

@@ -38,7 +38,7 @@ pub(crate) enum TexelLayout {
 }
 
 impl TexelLayout {
-    const fn bytes(self) -> u32 {
+    pub(crate) const fn bytes(self) -> u32 {
         match self {
             Self::R8 => 1,
             Self::Rgba8 => 4,

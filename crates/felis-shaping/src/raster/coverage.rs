@@ -622,21 +622,26 @@ fn accumulate_row(row: &[Cell], out: &mut [u8]) {
 }
 
 fn trim(data: Vec<u8>, width: usize, height: usize, left: i32, top: i32) -> Mask {
-    let mut mask = trim_in_place(data, width, height, left, top);
+    let mut mask = trim_in_place(data, width, height, 1, left, top);
     mask.data.shrink_to_fit();
     mask
 }
 
 /// [`trim`] keeping the buffer's capacity, for a caller whose budget
-/// charged no room for a relocating shrink.
+/// charged no room for a relocating shrink. A pixel of `bpp` bytes is
+/// ink when any of them is.
 pub(crate) fn trim_in_place(
     mut data: Vec<u8>,
     width: usize,
     height: usize,
+    bpp: usize,
     left: i32,
     top: i32,
 ) -> Mask {
-    let ink = |r: usize, c: usize| data[r * width + c] != 0;
+    let ink = |r: usize, c: usize| {
+        let at = (r * width + c) * bpp;
+        data[at..at + bpp].iter().any(|&v| v != 0)
+    };
     let row_ink = |r: &usize| (0..width).any(|c| ink(*r, c));
     let Some(r0) = (0..height).find(row_ink) else {
         return Mask::default();
@@ -648,10 +653,10 @@ pub(crate) fn trim_in_place(
     let (w, h) = (c1 - c0 + 1, r1 - r0 + 1);
     if (w, h) != (width, height) {
         for (i, r) in (r0..=r1).enumerate() {
-            let src = r * width + c0;
-            data.copy_within(src..src + w, i * w);
+            let src = (r * width + c0) * bpp;
+            data.copy_within(src..src + w * bpp, i * w * bpp);
         }
-        data.truncate(w * h);
+        data.truncate(w * h * bpp);
     }
     Mask {
         width: w as u32,

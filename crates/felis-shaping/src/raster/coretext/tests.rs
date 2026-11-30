@@ -1,18 +1,19 @@
 //! CoreText's outlines checked against skrifa's, on properties that hold
 //! on every macOS release: CoreText's pixels move with each one.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, ptr::NonNull, sync::Arc};
 
 use objc2_core_foundation::{CFArray, CFData, CFRetained, CGPoint};
 use objc2_core_graphics::CGGlyph;
 use objc2_core_text::{CTFont, CTFontDescriptor};
 
 use super::{
-    Canvas, CoreTextOutlines, Drawn, Fault, Format, PAD, SmoothingPreference,
+    Canvas, CoreTextOutlines, Drawn, Fault, Fill, Format, LANE_FILLS, PAD, SmoothingPreference,
     descriptors_from_data, draw, font_from_descriptor, font_smoothing, inject,
 };
 use crate::{
-    Font, FontBytes, GlyphBitmap, GlyphId, WGHT, goldens, map_face_file, metadata,
+    DILATION_THRESHOLDS, Font, FontBytes, GlyphBitmap, GlyphId, GlyphPixels, WGHT, goldens,
+    map_face_file, metadata,
     raster::{OutlineBackend, Rasterizer, SkrifaOutlines, tests::corpus},
     test_support::pinned,
 };
@@ -55,7 +56,16 @@ fn render(font: &CTFont, glyph: CGGlyph, format: Format, smooth: bool) -> Vec<u8
     const SIDE: usize = 64;
     let mut canvas = vec![0; SIDE * SIDE * format.bytes_per_pixel()];
     let origin = CGPoint::new(16.0, 16.0);
-    assert!(draw(font, glyph, origin, SIDE, format, smooth, &mut canvas));
+    assert!(draw(
+        font,
+        glyph,
+        origin,
+        SIDE,
+        format,
+        smooth,
+        Fill::WHITE,
+        &mut canvas
+    ));
     canvas
 }
 
@@ -109,7 +119,14 @@ fn the_shipped_bitmap_is_drawn_with_the_selected_smoothing() {
         let Ok(canvas) = Canvas::draw(&ctf, id, ink_box, px, smooth) else {
             panic!("CoreText draws g");
         };
-        canvas.trim().into()
+        let mask = canvas.trim();
+        GlyphBitmap::new(
+            mask.width,
+            mask.height,
+            mask.left,
+            mask.top,
+            GlyphPixels::Lanes(mask.data),
+        )
     };
     let placed = |bitmap: &GlyphBitmap| {
         (
@@ -194,7 +211,7 @@ fn flipped(bitmap: &GlyphBitmap) -> GlyphBitmap {
         bitmap.height(),
         bitmap.left,
         bitmap.top,
-        crate::GlyphPixels::Coverage(rows),
+        GlyphPixels::Coverage(rows),
     )
 }
 
@@ -226,7 +243,7 @@ fn pair(
     let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
     let canvas = Canvas::draw(&ctf, id, ink_box, px, font_smoothing().smooths())
         .map_err(|_| "CoreText drew no canvas".to_owned())?;
-    let core_text = GlyphBitmap::from(coverage_of(&canvas));
+    let core_text = GlyphBitmap::from(lane_of(&canvas, LANE_FILLS.len() - 1));
     let skrifa = sk
         .coverage(font, glyph, px)
         .ok_or_else(|| "skrifa drew nothing inside its box".to_owned())?;
@@ -237,11 +254,20 @@ fn pair(
     }))
 }
 
-fn coverage_of(canvas: &Canvas) -> super::coverage::Mask {
+/// One lane of `canvas`, trimmed to that lane's ink.
+fn lane_of(canvas: &Canvas, lane: usize) -> super::coverage::Mask {
+    let data = canvas
+        .data
+        .as_chunks::<{ LANE_FILLS.len() }>()
+        .0
+        .iter()
+        .map(|texel| texel[lane])
+        .collect();
     super::coverage::trim_in_place(
-        canvas.data.clone(),
+        data,
         canvas.width,
         canvas.height,
+        1,
         canvas.left,
         canvas.top,
     )
@@ -249,9 +275,12 @@ fn coverage_of(canvas: &Canvas) -> super::coverage::Mask {
 
 fn ring_is_empty(canvas: &Canvas) -> bool {
     let (w, h) = (canvas.width, canvas.height);
-    let at = |r: usize, c: usize| canvas.data[r * w + c];
-    (0..w).all(|c| at(0, c) == 0 && at(h - 1, c) == 0)
-        && (0..h).all(|r| at(r, 0) == 0 && at(r, w - 1) == 0)
+    let lanes = LANE_FILLS.len();
+    let at = |r: usize, c: usize| {
+        let i = (r * w + c) * lanes;
+        canvas.data[i..i + lanes].iter().all(|&v| v == 0)
+    };
+    (0..w).all(|c| at(0, c) && at(h - 1, c)) && (0..h).all(|r| at(r, 0) && at(r, w - 1))
 }
 
 /// The placement and weight properties of one CoreText glyph against
@@ -368,7 +397,7 @@ fn coretext_glyphs_sit_where_skrifas_do() {
 fn a_canvas_at_the_budget_keeps_its_outer_ring_empty() {
     let font = pinned("opentype/MonaspaceNeon-Regular.otf");
     let glyph = font.glyph_for('M').expect("Monaspace maps M");
-    let px = 6872.0;
+    let px = 3068.0;
     let ink_box = SkrifaOutlines::default()
         .layer_box(&font, glyph, px)
         .expect("M has an outline");
@@ -379,7 +408,8 @@ fn a_canvas_at_the_budget_keeps_its_outer_ring_empty() {
     let Ok(canvas) = Canvas::draw(&ctf, id, ink_box, px, font_smoothing().smooths()) else {
         panic!("the budget admits the canvas");
     };
-    assert!(canvas.width * canvas.height > super::coverage::IMAGE_BUDGET * 999 / 1000);
+    let charged = canvas.width * canvas.height * (1 + LANE_FILLS.len());
+    assert!(charged > super::coverage::IMAGE_BUDGET * 999 / 1000);
     assert!(canvas.data.iter().any(|&v| v != 0), "the canvas holds ink");
     assert!(ring_is_empty(&canvas));
 }
@@ -397,7 +427,7 @@ fn plain(
     let ctf = ct.font(font, px)?;
     let id = CGGlyph::try_from(glyph).ok()?;
     let canvas = Canvas::draw(&ctf, id, ink_box, px, false).ok()?;
-    let mask = canvas.trim();
+    let mask = lane_of(&canvas, 0);
     (mask.width > 0).then(|| mask.into())
 }
 
@@ -582,4 +612,219 @@ fn an_empty_or_unknown_glyph_draws_nothing() {
         ct.coverage(&mut sk, &font, u32::from(u16::MAX) + 1, 16.0),
         Drawn::Skrifa
     ));
+}
+
+/// Monaspace's `m` at 14 px, where all five dilation levels differ.
+fn level_probe() -> (Font, GlyphId, f32) {
+    let font = pinned("opentype/MonaspaceNeon-Regular.otf");
+    let glyph = font.glyph_for('m').expect("Monaspace maps m");
+    (font, glyph, 14.0)
+}
+
+#[test]
+fn each_lane_is_coretexts_drawing_at_its_fill() {
+    let (font, glyph, px) = level_probe();
+    let ink_box = SkrifaOutlines::default()
+        .layer_box(&font, glyph, px)
+        .expect("m has an outline");
+    let ctf = CoreTextOutlines::default()
+        .font(&font, px)
+        .expect("CoreText opens the face");
+    let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
+    let smooth = font_smoothing().smooths();
+    let Ok(canvas) = Canvas::draw(&ctf, id, ink_box, px, smooth) else {
+        panic!("CoreText draws m");
+    };
+    let origin = CGPoint::new(
+        f64::from(i32::try_from(PAD).expect("a small pad") - ink_box[0]),
+        f64::from(i32::try_from(PAD).expect("a small pad") - ink_box[3]),
+    );
+    for (lane, &fill) in LANE_FILLS.iter().enumerate() {
+        let fill = if smooth { fill } else { Fill::WHITE };
+        let mut drawing = vec![0; canvas.width * canvas.height];
+        assert!(draw(
+            &ctf,
+            id,
+            origin,
+            canvas.width,
+            Format::Gray,
+            smooth,
+            fill,
+            &mut drawing
+        ));
+        let expected: Vec<u8> = drawing.iter().map(|&b| fill.coverage(b)).collect();
+        let shipped: Vec<u8> = canvas
+            .data
+            .as_chunks::<{ LANE_FILLS.len() }>()
+            .0
+            .iter()
+            .map(|texel| texel[lane])
+            .collect();
+        assert!(shipped == expected, "lane {lane} differs from its drawing");
+    }
+}
+
+#[test]
+fn without_smoothing_every_lane_holds_the_same_pixels() {
+    let (font, glyph, px) = level_probe();
+    let ink_box = SkrifaOutlines::default()
+        .layer_box(&font, glyph, px)
+        .expect("m has an outline");
+    let ctf = CoreTextOutlines::default()
+        .font(&font, px)
+        .expect("CoreText opens the face");
+    let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
+    let Ok(canvas) = Canvas::draw(&ctf, id, ink_box, px, false) else {
+        panic!("CoreText draws m");
+    };
+    assert!(canvas.data.iter().any(|&v| v != 0), "the canvas holds ink");
+    assert!(
+        canvas
+            .data
+            .as_chunks::<{ LANE_FILLS.len() }>()
+            .0
+            .iter()
+            .all(|texel| texel.iter().all(|&v| v == texel[0]))
+    );
+}
+
+/// `glyph`'s total coverage drawn smoothed in `rgb` (sRGB components) on
+/// the extreme farther from its luminance, read off the component with
+/// the widest span.
+fn smoothed_ink(ct: &CTFont, glyph: CGGlyph, rgb: [f64; 3]) -> f64 {
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, kCGColorSpaceSRGB,
+    };
+    const SIDE: usize = 64;
+    let luminance = 0.2126f64.mul_add(rgb[0], 0.7152f64.mul_add(rgb[1], 0.0722 * rgb[2]));
+    let ground = if luminance > 0.5 { 0.0 } else { 1.0 };
+    let mut canvas = vec![0u8; SIDE * SIDE * 4];
+    // SAFETY: reading CoreGraphics' immutable color-space name constant.
+    let space =
+        CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("CoreGraphics has sRGB");
+    // SAFETY: `canvas` holds SIDE rows of SIDE * 4 bytes and outlives the
+    // context, released at the end of this function.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            canvas.as_mut_ptr().cast(),
+            SIDE,
+            SIDE,
+            8,
+            SIDE * 4,
+            Some(&space),
+            CGImageAlphaInfo::NoneSkipLast.0,
+        )
+    }
+    .expect("CoreGraphics makes the context");
+    let c = Some(&*context);
+    CGContext::set_rgb_fill_color(c, ground, ground, ground, 1.0);
+    CGContext::fill_rect(
+        c,
+        objc2_core_foundation::CGRect::new(
+            CGPoint::ZERO,
+            objc2_core_foundation::CGSize::new(SIDE as f64, SIDE as f64),
+        ),
+    );
+    CGContext::set_should_antialias(c, true);
+    CGContext::set_allows_font_smoothing(c, true);
+    CGContext::set_should_smooth_fonts(c, true);
+    CGContext::set_rgb_fill_color(c, rgb[0], rgb[1], rgb[2], 1.0);
+    let origin = CGPoint::new(16.0, 16.0);
+    // SAFETY: one glyph and one position, both live for the call.
+    unsafe {
+        ct.draw_glyphs(NonNull::from(&glyph), NonNull::from(&origin), 1, &context);
+    }
+    drop(context);
+    let lane = (0..3)
+        .max_by(|&a, &b| (rgb[a] - ground).abs().total_cmp(&(rgb[b] - ground).abs()))
+        .expect("three components");
+    let span = rgb[lane] - ground;
+    canvas
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|texel| ((f64::from(texel[lane]) / 255.0 - ground) / span).clamp(0.0, 1.0))
+        .sum()
+}
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055f64.mul_add(c.powf(1.0 / 2.4), -0.055)
+    }
+}
+
+/// An sRGB color of hue `tint` whose encoded relative luminance is
+/// `gray`, by bisecting a scale of the tint in linear light.
+fn tinted(tint: [f64; 3], gray: f64) -> [f64; 3] {
+    let at = |k: f64| tint.map(|c| linear_to_srgb(srgb_to_linear(c) * k).min(1.0));
+    let encoded = |rgb: [f64; 3]| {
+        let [r, g, b] = rgb.map(srgb_to_linear);
+        linear_to_srgb(0.2126f64.mul_add(r, 0.7152f64.mul_add(g, 0.0722 * b)))
+    };
+    let (mut lo, mut hi) = (0.0, 64.0);
+    for _ in 0..60 {
+        let mid = f64::midpoint(lo, hi);
+        if encoded(at(mid)) < gray {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(hi)
+}
+
+/// Smoothing's dilation steps at [`DILATION_THRESHOLDS`], for gray fills
+/// and for colored ones whose sRGB-encoded relative luminance crosses
+/// them. Undocumented, so a macOS release may move it; this is where
+/// that shows.
+#[test]
+fn smoothing_steps_its_dilation_at_the_thresholds() {
+    const NEAR: f64 = 1e-3;
+    const INSIDE: f64 = 0.03;
+    if !font_smoothing().smooths() {
+        return;
+    }
+    let (font, glyph, px) = level_probe();
+    let ctf = CoreTextOutlines::default()
+        .font(&font, px)
+        .expect("CoreText opens the face");
+    let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
+    let gray = |g: f64| smoothed_ink(&ctf, id, [g, g, g]);
+    let tints = [
+        [1.0, 0.2, 0.1],
+        [0.2, 1.0, 0.4],
+        [0.3, 0.5, 1.0],
+        [1.0, 0.9, 0.3],
+    ];
+    for threshold in DILATION_THRESHOLDS.map(f64::from) {
+        let (below, above) = (gray(threshold - NEAR), gray(threshold + NEAR));
+        let wobble = (gray(threshold - INSIDE) - below)
+            .abs()
+            .max((gray(threshold + INSIDE) - above).abs());
+        assert!(
+            above - below > 4.0 * wobble && above > below,
+            "no step at {threshold}: {below} below, {above} above, {wobble} within a level"
+        );
+        for tint in tints {
+            for (side, reference) in [(-NEAR, below), (NEAR, above)] {
+                let color = tinted(tint, threshold + side);
+                let ink = smoothed_ink(&ctf, id, color);
+                assert!(
+                    (ink - reference).abs() < (above - below) / 2.0,
+                    "{color:?} at {} draws {ink}, the gray there {reference}",
+                    threshold + side
+                );
+            }
+        }
+    }
 }

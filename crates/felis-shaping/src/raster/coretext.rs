@@ -22,7 +22,7 @@ use skrifa::raw::{TableProvider, types::NameId};
 use tracing::debug;
 
 use super::{SkrifaOutlines, coverage};
-use crate::{Font, FontBytes, GlyphBitmap, GlyphId, metadata};
+use crate::{Font, FontBytes, GlyphBitmap, GlyphId, GlyphPixels, metadata};
 
 #[cfg(test)]
 mod tests;
@@ -168,7 +168,13 @@ impl CoreTextOutlines {
             return Drawn::Skrifa;
         }
         coverage::shrink_within(&mut mask.data);
-        Drawn::Glyph(mask.into())
+        Drawn::Glyph(GlyphBitmap::new(
+            mask.width,
+            mask.height,
+            mask.left,
+            mask.top,
+            GlyphPixels::Lanes(mask.data),
+        ))
     }
 
     /// `font` at `px` as CoreText draws it, `None` for a face it cannot
@@ -494,7 +500,46 @@ enum Unpainted {
     NoContext,
 }
 
-/// One glyph as CoreGraphics drew it, before the trim to its ink.
+/// A fill gray and the ground it is drawn on, the ground the farther
+/// extreme so the drawing spans the most bytes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fill {
+    pub(super) gray: f64,
+    pub(super) ground: f64,
+}
+
+impl Fill {
+    pub(super) const WHITE: Self = Self::new(1.0);
+
+    const fn new(gray: f64) -> Self {
+        Self {
+            gray,
+            ground: if gray > 0.5 { 0.0 } else { 1.0 },
+        }
+    }
+
+    /// The coverage a drawn byte stands for.
+    fn coverage(self, byte: u8) -> u8 {
+        let drawn = f64::from(byte) / 255.0;
+        let coverage = (drawn - self.ground) / (self.gray - self.ground);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 0..=255 first"
+        )]
+        let byte = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+        byte
+    }
+}
+
+/// One fill inside each stored dilation level, levels 0, 1, 2 and 4 of
+/// [`crate::DILATION_THRESHOLDS`] in lane order; the renderer stands in
+/// for level 3 with the mean of lanes 2 and 3.
+pub(super) const LANE_FILLS: [Fill; 4] =
+    [Fill::new(0.0), Fill::new(0.6), Fill::new(0.75), Fill::WHITE];
+
+/// One glyph as CoreGraphics drew it, one lane per [`LANE_FILLS`] entry
+/// interleaved per pixel, before the trim to its ink.
 pub(super) struct Canvas {
     pub(super) data: Vec<u8>,
     pub(super) width: usize,
@@ -507,9 +552,10 @@ pub(super) struct Canvas {
 
 impl Canvas {
     /// `glyph` drawn into `ink_box` (the unhinted outline's
-    /// `[left, top, right, bottom]`, y up) grown by the pad. The canvas
-    /// is charged before it is allocated, and is the glyph's only
-    /// image-sized buffer.
+    /// `[left, top, right, bottom]`, y up) grown by the pad. The drawing
+    /// buffer and the four-lane output are charged together before
+    /// either is allocated. Without smoothing one drawing fills all four
+    /// lanes.
     fn draw(
         ct: &CTFont,
         glyph: CGGlyph,
@@ -526,20 +572,50 @@ impl Canvas {
                 .ok_or(Unpainted::OverLimit)
         };
         let (width, height) = (span(left, right)?, span(bottom, top)?);
-        width
-            .checked_mul(height)
+        let pixels = width.checked_mul(height).ok_or(Unpainted::OverLimit)?;
+        pixels
+            .checked_mul(1 + LANE_FILLS.len())
             .filter(|&bytes| bytes <= coverage::IMAGE_BUDGET)
             .ok_or(Unpainted::OverLimit)?;
         let edge = |v: i64| i32::try_from(v).map_err(|_| Unpainted::OverLimit);
         let (canvas_left, canvas_top) = (edge(left - PAD)?, edge(top + PAD)?);
-        let mut data = vec![0; width * height];
+        let mut drawing = vec![0; pixels];
+        let mut data = vec![0; pixels * LANE_FILLS.len()];
         #[expect(clippy::cast_precision_loss, reason = "the side limit bounds both")]
         let origin = CGPoint::new((PAD - left) as f64, (PAD - bottom) as f64);
-        if !draw(ct, glyph, origin, width, Format::Gray, smooth, &mut data) {
-            return Err(Unpainted::NoContext);
-        }
-        if fault(Fault::BlankCanvas) {
-            data.fill(0);
+        let fills: &[Fill] = if smooth { &LANE_FILLS } else { &[Fill::WHITE] };
+        for (lane, &fill) in fills.iter().enumerate() {
+            if !draw(
+                ct,
+                glyph,
+                origin,
+                width,
+                Format::Gray,
+                smooth,
+                fill,
+                &mut drawing,
+            ) {
+                return Err(Unpainted::NoContext);
+            }
+            if fault(Fault::BlankCanvas) {
+                drawing.fill(if fill.ground > 0.5 { u8::MAX } else { 0 });
+            }
+            let lanes = if smooth {
+                lane..=lane
+            } else {
+                0..=LANE_FILLS.len() - 1
+            };
+            for (texel, &byte) in data
+                .as_chunks_mut::<{ LANE_FILLS.len() }>()
+                .0
+                .iter_mut()
+                .zip(&drawing)
+            {
+                let value = fill.coverage(byte);
+                for at in lanes.clone() {
+                    texel[at] = value;
+                }
+            }
         }
         Ok(Self {
             data,
@@ -551,7 +627,14 @@ impl Canvas {
     }
 
     fn trim(self) -> coverage::Mask {
-        coverage::trim_in_place(self.data, self.width, self.height, self.left, self.top)
+        coverage::trim_in_place(
+            self.data,
+            self.width,
+            self.height,
+            LANE_FILLS.len(),
+            self.left,
+            self.top,
+        )
     }
 }
 
@@ -574,9 +657,10 @@ impl Format {
     }
 }
 
-/// Draws `glyph` white on black into `canvas`, `width` pixels per row
-/// and top row first, with its pen at `origin` in the canvas's y-up
-/// space; `false` when CoreGraphics makes no context.
+/// Draws `glyph` in `fill` into `canvas`, `width` pixels per row and top
+/// row first, with its pen at `origin` in the canvas's y-up space;
+/// `false` when CoreGraphics makes no context.
+#[expect(clippy::too_many_arguments, reason = "one CoreGraphics draw's state")]
 pub(super) fn draw(
     font: &CTFont,
     glyph: CGGlyph,
@@ -584,6 +668,7 @@ pub(super) fn draw(
     width: usize,
     format: Format,
     smooth: bool,
+    fill: Fill,
     canvas: &mut [u8],
 ) -> bool {
     let row = width * format.bytes_per_pixel();
@@ -620,7 +705,7 @@ pub(super) fn draw(
         return false;
     };
     let c = Some(&*context);
-    CGContext::set_gray_fill_color(c, 0.0, 1.0);
+    CGContext::set_gray_fill_color(c, fill.ground, 1.0);
     #[expect(clippy::cast_precision_loss, reason = "the side limit bounds both")]
     CGContext::fill_rect(
         c,
@@ -634,7 +719,7 @@ pub(super) fn draw(
     CGContext::set_should_subpixel_position_fonts(c, false);
     CGContext::set_allows_font_subpixel_quantization(c, false);
     CGContext::set_should_subpixel_quantize_fonts(c, false);
-    CGContext::set_gray_fill_color(c, 1.0, 1.0);
+    CGContext::set_gray_fill_color(c, fill.gray, 1.0);
     CGContext::set_text_drawing_mode(c, CGTextDrawingMode::Fill);
     CGContext::set_text_matrix(c, IDENTITY);
     // SAFETY: one glyph and one position, both live for the call.

@@ -2016,10 +2016,21 @@ impl CellMetrics {
     }
 }
 
+/// The fill grays at which macOS font smoothing steps to its next
+/// dilation level, five levels in all. A fill's gray is its relative
+/// luminance, sRGB-encoded. Measured, not documented: a macOS test
+/// re-measures them.
+pub const DILATION_THRESHOLDS: [f32; 4] = [0.3886, 0.6461, 0.8124, 0.9429];
+
 #[derive(Debug, Clone)]
 pub enum GlyphPixels {
     /// 8-bit coverage, one byte per pixel, tinted by the cell foreground.
     Coverage(Vec<u8>),
+    /// Four 8-bit coverages per pixel, the glyph as macOS font smoothing
+    /// dilates it for fills in levels 0, 1, 2 and 4 of
+    /// [`DILATION_THRESHOLDS`]; the renderer picks one by the cell
+    /// foreground and tints it like [`Self::Coverage`].
+    Lanes(Vec<u8>),
     /// Straight (non-premultiplied) sRGB RGBA, four bytes per pixel,
     /// composited with its own color: collapsing color to a mask turns a
     /// tile emoji like ⏸ into a solid foreground square
@@ -2032,14 +2043,14 @@ impl GlyphPixels {
     pub const fn bytes_per_pixel(&self) -> usize {
         match self {
             Self::Coverage(_) => 1,
-            Self::Rgba(_) => 4,
+            Self::Lanes(_) | Self::Rgba(_) => 4,
         }
     }
 
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         match self {
-            Self::Coverage(bytes) | Self::Rgba(bytes) => bytes,
+            Self::Coverage(bytes) | Self::Lanes(bytes) | Self::Rgba(bytes) => bytes,
         }
     }
 
@@ -2052,7 +2063,7 @@ impl GlyphPixels {
     /// raster budget may keep beyond its pixels.
     const fn allocated(&self) -> usize {
         match self {
-            Self::Coverage(bytes) | Self::Rgba(bytes) => bytes.capacity(),
+            Self::Coverage(bytes) | Self::Lanes(bytes) | Self::Rgba(bytes) => bytes.capacity(),
         }
     }
 }

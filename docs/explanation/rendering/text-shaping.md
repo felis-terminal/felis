@@ -485,13 +485,23 @@ atlas key (see "Atlas integration" above). At HiDPI the difference is marginal, 
 smaller and the cache key simpler.
 
 **macOS outlines: CoreText draws them.** CoreText draws text unhinted, and its font smoothing dilates each outline by an
-amount it sets from the size and the fill; that is the weight of every native window, so felis has CoreText draw a
-face's monochrome outlines into a gray bitmap, with the smoothing on unless `AppleFontSmoothing` is `0`. Everything else
-stays felis's: CoreText reads the face from the bytes harfrust shaped, so glyph ids agree, and cell metrics, advances
-and color glyphs are the same on every platform. A face with color tables draws its outlines through felis's rasterizer
-too, since CoreText would draw their color rendering into the mask, and so does a face CoreText cannot be shown to have
-opened as felis shaped it. Rejected:
+amount it sets from the size and the fill: the fill's relative luminance, sRGB-encoded, falls into one of five levels
+(`felis_shaping::DILATION_THRESHOLDS`), and a lighter fill dilates more. That is the weight of every native window, so
+felis has CoreText draw a face's monochrome outlines, with the smoothing on unless `AppleFontSmoothing` is `0`, once per
+level into the four channels of one texel: levels 0, 1, 2 and 4, with level 3 drawn as the mean of the lanes for 2 and
+4, which at sizes where it differs from both is within 2% of it in ink. The shader takes the lane of the level the cell
+foreground's luminance falls in, so each color is drawn at its own native weight. Everything else stays felis's:
+CoreText reads the face from the bytes harfrust shaped, so glyph ids agree, and cell metrics, advances and color glyphs
+are the same on every platform. A face with color tables draws its outlines through felis's rasterizer too, since
+CoreText would draw their color rendering into the mask, and so does a face CoreText cannot be shown to have opened as
+felis shaped it. Rejected:
 
+- **One drawing in white**, which every glyph then shows at the heaviest level: in a dark theme its text is heavier than
+  native, and the blending remap that would correct it ([pipeline.md](pipeline.md) "Text weight under linear blending")
+  makes a light theme heavier instead.
+- **The level in the atlas key** (Zed's choice). Exact, but the slot is chosen before the painter resolves a cell's
+  final foreground (reverse video, selection, the cursor, `minimum_contrast`), so priming would have to repeat that
+  resolution, and a glyph in several colors takes several slots.
 - **Stem darkening in felis's own rasterizer.** One rasterizer and bit-exact goldens on every host, but the dilation it
   would fit is undocumented and varies with the smoothing level, the fill and the size: a fit to Menlo at 14 pt drifts
   elsewhere, and each macOS release could move what it fits.
@@ -505,15 +515,16 @@ vertical on Windows. On Linux each face is hinted as fontconfig's render setting
 style its own. felis has no hinting key of its own: fontconfig is where Linux users already set it ("Linux faces"
 above).
 
-**Color glyphs: `COLR` version 1 first.** Color fonts rasterize into RGBA atlas slots, and the cell shader samples RGBA
-instead of R8. A color glyph's sources are tried in turn: its `COLR` version 1 paint, its version 0 layers, its `sbix`
-or `CBDT` strike, its outline. A source that cannot draw the glyph whole (a paint graph that cycles, a buffer past the
-raster budget) yields to the next, so no glyph is drawn half painted. Version 1 comes first on a face that has both, the
-order of the `COLR` specification, DirectWrite, and Chrome; Segoe UI Emoji's version 0 layers are a flat rendition of
-the same emoji. Version 0 layers are drawn through the face's own scaler, hinted as its text is. A version 1 paint is
-drawn unhinted: its gradients and clips are placed in font units under transforms that a grid-fitted outline would miss.
-The painter is felis's own, over the coverage rasterizer that draws text, rather than tiny-skia or vello_cpu: either
-would bring a second rasterizer and `unsafe` SIMD to paint a cell-sized image.
+**Color glyphs: `COLR` version 1 first.** Color fonts rasterize into RGBA slots of the color sheet, and the cell shader
+draws their own colors instead of tinting a coverage. A color glyph's sources are tried in turn: its `COLR` version 1
+paint, its version 0 layers, its `sbix` or `CBDT` strike, its outline. A source that cannot draw the glyph whole (a
+paint graph that cycles, a buffer past the raster budget) yields to the next, so no glyph is drawn half painted. Version
+1 comes first on a face that has both, the order of the `COLR` specification, DirectWrite, and Chrome; Segoe UI Emoji's
+version 0 layers are a flat rendition of the same emoji. Version 0 layers are drawn through the face's own scaler,
+hinted as its text is. A version 1 paint is drawn unhinted: its gradients and clips are placed in font units under
+transforms that a grid-fitted outline would miss. The painter is felis's own, over the coverage rasterizer that draws
+text, rather than tiny-skia or vello_cpu: either would bring a second rasterizer and `unsafe` SIMD to paint a cell-sized
+image.
 
 **Bidi: not performed.** felis runs no UAX#9 reordering across the cell grid (a non-goal: the grid is linear visual
 order), and the shaper is fixed left-to-right inside a run as well ("Shaping unit: the ligature run" above), so RTL text

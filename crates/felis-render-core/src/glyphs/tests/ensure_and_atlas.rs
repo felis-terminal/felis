@@ -59,7 +59,7 @@ fn ensure_records_a_slot_and_pending_upload_for_a_printable_glyph() {
     assert!(iter.next().is_none(), "exactly one upload queued");
     assert_eq!(
         first.pixels.as_bytes().len(),
-        (first.alloc.width * first.alloc.height) as usize,
+        (first.alloc.width * first.alloc.height) as usize * first.pixels.bytes_per_pixel(),
         "pixel buffer length matches the allocation"
     );
 }

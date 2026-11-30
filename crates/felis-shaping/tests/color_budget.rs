@@ -174,6 +174,12 @@ fn coverage(bitmap: &GlyphBitmap) -> (u32, u32) {
     (bitmap.width(), bitmap.height())
 }
 
+#[cfg(target_os = "macos")]
+fn lanes(bitmap: &GlyphBitmap) -> (u32, u32) {
+    assert!(matches!(bitmap.pixels(), GlyphPixels::Lanes(_)));
+    (bitmap.width(), bitmap.height())
+}
+
 const CJK: &str = "NotoSansCJKjp-Kuzu.otf";
 const COLR: &str = "../color-probe/FelisColorProbe.ttf";
 const MASK: &str = "../color-probe/FelisBitmapProbe.ttf";
@@ -310,24 +316,25 @@ fn color_glyphs_charged_just_under_the_budget_peak_within_it() {
             peak: PEAK,
         },
     ];
-    // CoreText draws into one canvas, its only image-sized buffer: `M`'s
-    // at 6872 px is 3290 × 5021 with its pad, 99.99% of the budget. A
-    // pixel larger passes it, so it draws nothing and allocates no image.
+    // CoreText draws into one canvas and four-lane output, its only
+    // image-sized buffers: `M`'s at 3068 px with its pad, charged five
+    // bytes a pixel, is 99.97% of the budget. Two pixels larger passes
+    // it, so it draws nothing and allocates no image.
     #[cfg(target_os = "macos")]
     draws.extend([
         Draw {
             label: "CoreText canvas near the budget",
             face: monaspace,
             glyph: glyph_of(MONASPACE, 'M').expect("Monaspace maps M"),
-            px: 6872.0,
-            expect: |b| assert!(coverage(b).0 > 3200),
+            px: 3068.0,
+            expect: |b| assert!(lanes(b).0 > 1400),
             peak: PEAK,
         },
         Draw {
             label: "CoreText canvas past the budget",
             face: monaspace,
             glyph: glyph_of(MONASPACE, 'M').expect("Monaspace maps M"),
-            px: 6873.0,
+            px: 3070.0,
             expect: |b| assert_eq!(coverage(b), (0, 0)),
             peak: SEGMENT_SCRATCH + OVERHEAD,
         },

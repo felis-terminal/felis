@@ -1,9 +1,13 @@
-//! How a coverage mask (a glyph, a line decoration) is weighted when it
-//! blends in linear space: the remap of
-//! `docs/explanation/rendering/pipeline.md` "Text weight under linear
-//! blending". A GPU backend applies it per fragment; this is the
-//! reference its shader mirrors.
+//! How a coverage mask is weighted when it blends in linear space: the
+//! remap of `docs/explanation/rendering/pipeline.md` "Text weight under
+//! linear blending", and which lane of a four-lane glyph a foreground
+//! reads. This is the reference the GPU shader mirrors.
 
+#[cfg(feature = "glyphs")]
+use felis_shaping::DILATION_THRESHOLDS;
+
+#[cfg(feature = "glyphs")]
+use crate::contrast::relative_luminance;
 use crate::palette::{linear_to_srgb, srgb_to_linear};
 
 /// Closer than this, the remap divides by a near-zero span and is
@@ -23,6 +27,23 @@ pub fn linear_corrected_coverage(coverage: f32, fg_luminance: f32, bg_luminance:
     let (fg, bg) = (linear_to_srgb(fg_luminance), linear_to_srgb(bg_luminance));
     let blended = srgb_to_linear((fg - bg).mul_add(coverage, bg));
     ((blended - bg_luminance) / span).clamp(0.0, 1.0)
+}
+
+/// The weights a foreground of linear RGB `fg` gives the lanes of a
+/// four-lane glyph (`felis_shaping::GlyphPixels::Lanes`): the lane of
+/// the dilation level macOS font smoothing gives that fill, and for
+/// level 3, which has no lane, the mean of the lanes either side.
+#[cfg(feature = "glyphs")]
+#[must_use]
+pub fn dilation_lane_weights(fg: [f32; 3]) -> [f32; 4] {
+    let gray = linear_to_srgb(relative_luminance([fg[0], fg[1], fg[2], 1.0]));
+    match DILATION_THRESHOLDS.iter().filter(|&&t| gray >= t).count() {
+        0 => [1.0, 0.0, 0.0, 0.0],
+        1 => [0.0, 1.0, 0.0, 0.0],
+        2 => [0.0, 0.0, 1.0, 0.0],
+        3 => [0.0, 0.0, 0.5, 0.5],
+        _ => [0.0, 0.0, 0.0, 1.0],
+    }
 }
 
 #[cfg(test)]
@@ -113,6 +134,48 @@ mod tests {
             } else {
                 prop_assert!(corrected >= a - slack, "{corrected} < {a}");
             }
+        }
+    }
+
+    #[cfg(feature = "glyphs")]
+    fn gray(encoded: f32) -> [f32; 3] {
+        [srgb_to_linear(encoded); 3]
+    }
+
+    #[cfg(feature = "glyphs")]
+    #[test]
+    fn each_dilation_level_reads_its_lane() {
+        let levels = [0.0, 0.5, 0.73, 0.88, 1.0].map(|g| dilation_lane_weights(gray(g)));
+        assert_eq!(
+            levels,
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.5, 0.5],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        );
+    }
+
+    /// A fill's gray is its relative luminance sRGB-encoded, so pure
+    /// green (encoded luminance 0.86) is level 3 and pure red (0.50)
+    /// level 1, where weighting the encoded components would put red in
+    /// level 0.
+    #[cfg(feature = "glyphs")]
+    #[test]
+    fn a_colored_fill_is_leveled_by_its_encoded_luminance() {
+        assert_eq!(dilation_lane_weights([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 0.0]);
+        assert_eq!(dilation_lane_weights([0.0, 1.0, 0.0]), [0.0, 0.0, 0.5, 0.5]);
+        assert_eq!(dilation_lane_weights([0.0, 0.0, 1.0]), [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[cfg(feature = "glyphs")]
+    proptest! {
+        #[test]
+        fn lane_weights_sum_to_one(r in 0.0f32..=1.0, g in 0.0f32..=1.0, b in 0.0f32..=1.0) {
+            let sum: f32 = dilation_lane_weights([r, g, b]).iter().sum();
+            prop_assert!((sum - 1.0).abs() < f32::EPSILON);
         }
     }
 }
