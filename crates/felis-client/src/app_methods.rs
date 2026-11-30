@@ -7,12 +7,11 @@ use super::{
     PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer, SearchDirection,
     SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi, SearchUiMode,
     Selection, SessionInfo, SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord,
-    TrailState, ViewportPosition, activation_target, compose_window_title, composed_row_for_line,
-    config, configured_font_size_logical_px, cursor_trail, font_features_differ,
-    font_settings_differ, font_stack_inputs_differ, info, keymap_adapter, launch_args,
-    live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
-    reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events,
-    viewport_for_hit, warn,
+    ViewportPosition, activation_target, compose_window_title, composed_row_for_line, config,
+    configured_font_size_logical_px, font_features_differ, font_settings_differ,
+    font_stack_inputs_differ, info, keymap_adapter, launch_args, live_font_size_differs,
+    pointer_icon, preedit_from_ime, renderer_config_with, reported_theme_differs,
+    resolve_local_socket, resolve_post_chain, shader_events, viewport_for_hit, warn,
 };
 use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
@@ -120,7 +119,7 @@ impl App {
     /// Pushes the visible state immediately rather than waiting for the
     /// next `about_to_wait` tick.
     pub(crate) fn restart_blink(&mut self) {
-        self.cursor_blink.reset(Instant::now());
+        self.clocks.blink.reset(Instant::now());
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.set_cursor_blink_visible(true);
         }
@@ -337,54 +336,12 @@ impl App {
         self.redraw.request();
     }
 
-    /// Returns the next wake-up the trail needs, or `None` once settled.
-    /// Skipped entirely without a post-process shader: with no pass to
-    /// read the eased corners this must cost nothing.
-    pub(crate) fn tick_cursor_trail(&mut self, now: Instant) -> Option<Instant> {
-        let renderer = self.renderer.as_mut()?;
-        if !renderer.has_post_shader() {
-            return None;
-        }
-        let (width, height) = self.surface.as_ref()?.size();
-        let grid = self.shadow.screen();
-        let cursor = grid.cursor();
-        // Same gate the renderer paints the cursor under.
-        let target = (cursor.visible
-            && self.window_focused
-            && self.cursor_blink.visible()
-            && self.shadow.viewport() == 0
-            && cursor.row < grid.rows()
-            && cursor.col < grid.cols())
-        .then(|| renderer.cursor_rect_uv(grid, cursor.row, cursor.col, (width, height)));
-        let metrics = renderer.cell_metrics();
-        let repaint = self.cursor_trail.update(
-            now,
-            target,
-            cursor_trail::TrailMetrics {
-                viewport_px: [width as f32, height as f32],
-                cell_px: [metrics.width as f32, metrics.height as f32],
-            },
-        );
-        let geometry = self.cursor_trail.geometry(now);
-        renderer.set_trail_state(TrailState {
-            cursor_rect: geometry.cursor_rect,
-            prev_cursor_rect: geometry.prev_cursor_rect,
-            corners_x: geometry.corners_x,
-            corners_y: geometry.corners_y,
-            seconds_since_change: geometry.seconds_since_change,
-        });
-        if repaint {
-            self.redraw.request();
-        }
-        self.cursor_trail.next_deadline()
-    }
-
     /// Starts the animation of every stage listening for `event`. A stage
     /// the renderer did not load is dropped from the clock, so it arms no
     /// frames nothing would draw.
     pub(crate) fn fire_shader_event(&mut self, event: &ShaderEvent) {
         let now = Instant::now();
-        let started = self.stage_animations.fire(event, now);
+        let started = self.clocks.stages.fire(event, now);
         if started.is_empty() {
             return;
         }
@@ -393,7 +350,7 @@ impl App {
                 renderer.start_post_animation(start.stage, now, start.duration)
             });
             if !drawn {
-                self.stage_animations.cancel(start.stage);
+                self.clocks.stages.cancel(start.stage);
             }
         }
         self.redraw.request();
@@ -560,16 +517,16 @@ impl App {
         let post_stages_changed = self.renderer_cfg.post_stages != new_renderer_cfg.post_stages;
         // The next `about_to_wait` arms or drops the animation wake-up off
         // the new policy.
-        self.shader_clock.set_mode(cfg.shader.animate);
+        self.clocks.shader.set_mode(cfg.shader.animate);
         // A rebuilt chain drops every renderer-side run, so the client
         // timers go with it; a kept chain keeps both sides' runs except
         // where a stage's table changed.
         let stopped = if post_stages_changed {
-            self.stage_animations =
+            self.clocks.stages =
                 shader_events::StageAnimations::new(post_chain.animations, Instant::now());
             Vec::new()
         } else {
-            self.stage_animations.reconfigure(post_chain.animations)
+            self.clocks.stages.reconfigure(post_chain.animations)
         };
         if let Some(renderer) = self.renderer.as_mut() {
             for stage in stopped {
@@ -672,7 +629,7 @@ impl App {
         // immediately; the next `about_to_wait` re-arms off the new policy.
         if cfg.cursor != self.cursor_cfg {
             self.cursor_cfg = cfg.cursor.clone();
-            self.cursor_blink.reconfigure(
+            self.clocks.blink.reconfigure(
                 self.cursor_cfg.blink,
                 self.cursor_cfg.blink_interval_ms,
                 Instant::now(),

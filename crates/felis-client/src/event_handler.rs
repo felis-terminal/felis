@@ -3,6 +3,8 @@
 use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
+    cursor_trail::TrailMetrics,
+    frame_clocks::{CursorFacts, WakeInput},
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
 };
@@ -13,7 +15,7 @@ use super::{
     ImageSource, Ime, InputMsg, Instant, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseScrollDelta, Outbox, PipeState, PressRouting, RenderError, Renderer, SearchDirection,
     SearchHitRecord, SearchToClientMsg, SearchUiMode, Selection, SelectionMode, SessionHex,
-    SurfaceError, SurfaceTarget, SwitchState, WheelEncoding, WindowEvent, WindowId,
+    SurfaceError, SurfaceTarget, SwitchState, TrailState, WheelEncoding, WindowEvent, WindowId,
     activation_matches_preview, activation_target, apply_option_as_alt, apply_window_backdrop,
     compose_window_title, daemon_closed_outcome, error, forwarded_press_dismisses_selection,
     grid_change_invalidates_selection, grid_msg_moves_hover_target, ime_commit_bytes, info, input,
@@ -211,7 +213,7 @@ impl ApplicationHandler<AppEvent> for App {
                 }
                 self.after_metric_change(size);
             }
-            WindowEvent::Occluded(false) => self.present_retry.wake(Instant::now()),
+            WindowEvent::Occluded(false) => self.clocks.present.wake(Instant::now()),
             // A cycle in flight is a screen state the daemon has not
             // finished describing, so no redraw source paints it: a
             // blink or an animation frame landing between a `Scrolled`
@@ -242,57 +244,72 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        // Before the redraw flush so a phase toggle's repaint rides this
-        // iteration. A hidden cursor arms no timer, so the window stays
-        // idle (ControlFlow::Wait).
-        let blink_wants = {
-            let grid = self.shadow.screen();
-            let cur = grid.cursor();
-            // A blinking caret on a disconnected window reads as a live
-            // shell waiting for input.
-            let shown = cur.visible
-                && !self.reconnecting
-                && self.window_focused
-                && self.shadow.viewport() == 0
-                && cur.row < grid.rows()
-                && cur.col < grid.cols();
-            shown && grid.cursor_blink()
-        };
         let now = Instant::now();
-        if self.cursor_blink.tick(now, blink_wants) {
-            if let Some(renderer) = self.renderer.as_mut() {
-                renderer.set_cursor_blink_visible(self.cursor_blink.visible());
-            }
-            self.redraw.request();
-        }
-        // With no shader the clock would arm wake-ups for an animation no
-        // pass draws.
-        let trail_deadline = self.tick_cursor_trail(now);
-        // Nothing arms this clock, so the predicate is the whole guard.
-        let shader_animating = self.window_focused
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(Renderer::has_post_shader);
-        if self.shader_clock.tick(now, shader_animating) {
-            self.redraw.request();
-        }
-        let shader_deadline = self.shader_clock.next_deadline(shader_animating);
-        if self.stage_animations.tick(now) {
-            self.redraw.request();
-        }
-        let stage_animation_deadline = self.stage_animations.next_deadline();
         if self.a11y.tick(now) {
             self.redraw.request();
         }
-        let turn = self.present_retry.turn(now);
-        if turn == RedrawTurn::Retry {
+        let grid = self.shadow.screen();
+        let cursor = grid.cursor();
+        let on_screen =
+            self.shadow.viewport() == 0 && cursor.row < grid.rows() && cursor.col < grid.cols();
+        // With no shader the trail clock would arm wake-ups for an
+        // animation no pass draws.
+        let post = self
+            .renderer
+            .as_ref()
+            .filter(|renderer| renderer.has_post_shader())
+            .zip(self.surface.as_ref())
+            .map(|(renderer, surface)| {
+                let (width, height) = surface.size();
+                let metrics = renderer.cell_metrics();
+                TrailMetrics {
+                    viewport_px: [width as f32, height as f32],
+                    cell_px: [metrics.width as f32, metrics.height as f32],
+                }
+            });
+        let input = WakeInput {
+            now,
+            focused: self.window_focused,
+            reconnecting: self.reconnecting,
+            cursor: CursorFacts {
+                visible: cursor.visible,
+                on_screen,
+                program_blink: grid.cursor_blink(),
+            },
+            post,
+            other_deadline: self.a11y.announcement_deadline(),
+        };
+        let (renderer, surface) = (self.renderer.as_ref(), self.surface.as_ref());
+        let wake = self.clocks.wake(&input, || {
+            let (Some(renderer), Some(surface)) = (renderer, surface) else {
+                return [0.0; 4];
+            };
+            renderer.cursor_rect_uv(grid, cursor.row, cursor.col, surface.size())
+        });
+        if let Some(renderer) = self.renderer.as_mut() {
+            if let Some(visible) = wake.blink_visible {
+                renderer.set_cursor_blink_visible(visible);
+            }
+            if let Some(trail) = wake.trail {
+                renderer.set_trail_state(TrailState {
+                    cursor_rect: trail.cursor_rect,
+                    prev_cursor_rect: trail.prev_cursor_rect,
+                    corners_x: trail.corners_x,
+                    corners_y: trail.corners_y,
+                    seconds_since_change: trail.seconds_since_change,
+                });
+            }
+        }
+        if wake.redraw {
+            self.redraw.request();
+        }
+        if wake.turn == RedrawTurn::Retry {
             self.redraw.request();
         }
         // winit also coalesces per vsync, but one site keeps the request vs
         // flush counters observable and stops a new event source
         // sidestepping the coalescer.
-        if turn != RedrawTurn::Hold
+        if wake.turn != RedrawTurn::Hold
             && self.redraw.flush()
             && let Some(window) = self.window.as_ref()
         {
@@ -315,22 +332,7 @@ impl ApplicationHandler<AppEvent> for App {
         // A steady or hidden cursor leaves `ControlFlow::Wait` untouched so
         // an idle window burns no CPU; the loop wakes at whichever clock is
         // due first.
-        // While stalled the other clocks' redraws are held, so waking for
-        // them would only spin the loop.
-        let deadline = if self.present_retry.stalled() {
-            self.present_retry.next_deadline()
-        } else {
-            [
-                self.cursor_blink.next_deadline(blink_wants),
-                trail_deadline,
-                shader_deadline,
-                stage_animation_deadline,
-                self.a11y.announcement_deadline(),
-            ]
-            .into_iter()
-            .flatten()
-            .min()
-        };
+        let deadline = wake.deadline;
         match deadline {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
@@ -1361,13 +1363,13 @@ impl App {
         // instance buffers before acquiring the surface.
         self.shadow.clear_damage();
         let painted = outcome.is_ok();
-        let was_stalled = self.present_retry.stalled();
+        let was_stalled = self.clocks.present.stalled();
         if painted {
             self.redraw.painted();
-            self.present_retry.presented();
+            self.clocks.present.presented();
         } else {
             let interval = window.refresh_interval();
-            self.present_retry.unpresented(Instant::now(), interval);
+            self.clocks.present.unpresented(Instant::now(), interval);
         }
         let glyphs_incomplete = outcome.as_ref().is_ok_and(|o| o.repaint);
         if let Err(err) = outcome {

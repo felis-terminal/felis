@@ -20,6 +20,8 @@ pub mod doctor;
 #[cfg(feature = "native")]
 pub mod env_base;
 pub mod font_families;
+#[cfg(feature = "native")]
+pub mod frame_clocks;
 pub mod grid;
 pub mod hyperlink;
 pub mod image_shadow;
