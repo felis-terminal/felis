@@ -64,7 +64,7 @@ use felis_render_core::{
 use felis_render_wgpu::{
     AxisSetting, DEFAULT_FONT_SIZE_LOGICAL_PX, FaceSpec, FontSource, FrameInput, MouseState,
     PostParam, PostStageSource, RenderError, Renderer, RendererConfig, SurfaceError, SurfaceTarget,
-    TRAIL_SHADER_SOURCE, TrailState, Warmup,
+    TRAIL_SHADER_SOURCE, Warmup,
 };
 use tracing::{debug, error, info, warn};
 use winit::{
@@ -82,6 +82,7 @@ mod app_methods;
 mod event_handler;
 mod event_sink;
 mod exit_ladder;
+mod frame_wake;
 mod hyperlink;
 mod input;
 mod keymap_adapter;

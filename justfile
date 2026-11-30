@@ -80,10 +80,12 @@ _smoke marker wrapper:
     trap './result/bin/felis --socket "$sockdir/daemon.sock" daemon stop --force >/dev/null 2>&1 || true; rm -rf "$sockdir"' EXIT
     FELIS_SMOKE_MARKER={{ marker }} {{ wrapper }} ./result/bin/felis-client --socket "$sockdir/daemon.sock" -- cat
 
-# Run the renderer tests that need a GPU adapter on software Vulkan (lavapipe), as pr.yml's `linux-smoke` does.
+# Run the renderer tests that need a GPU adapter on software Vulkan (lavapipe), as pr.yml's `linux-smoke` does, and
+# the client's, which drive a renderer the way its event loop does. The filter keeps felis-client's other ignored
+# tests, fixtures run by name, out.
 [group('test')]
 test-gpu:
-    VK_DRIVER_FILES="$(nix develop .#smoke -c printenv VK_DRIVER_FILES)" cargo nextest run -p felis-render-wgpu --all-features --run-ignored only
+    VK_DRIVER_FILES="$(nix develop .#smoke -c printenv VK_DRIVER_FILES)" cargo nextest run -p felis-render-wgpu -p felis-client --all-features --run-ignored only -E 'package(felis-render-wgpu) | test(/^tests::gpu_trail::/)'
 
 # Verify the code still compiles against the declared MSRV (mirrors checks.msrv).
 # Dev shell over `nix build .#checks.<system>.msrv`: same command, but incremental

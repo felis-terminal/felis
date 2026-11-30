@@ -298,8 +298,8 @@ published Forgejo release to GitHub, crates.io, and the Homebrew tap ([workspace
 
 The Linux and Windows pipelines run a client smoke test: the client connects to a daemon, types an input marker,
 verifies terminal echo, and reads back the rendered GPU frame. On Linux (`just smoke-headless`) it runs under Xvfb on
-software Vulkan (lavapipe), where the job also runs `just test-gpu`, the renderer tests that need a real adapter. A pull
-request drives the debug Cargo build; `main` and tags drive the shipped build.
+software Vulkan (lavapipe), where the job also runs `just test-gpu`, the renderer and client tests that need a real
+adapter. A pull request drives the debug Cargo build; `main` and tags drive the shipped build.
 
 ### Wire compatibility gates
 
