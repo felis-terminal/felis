@@ -101,7 +101,7 @@ teed to `daemon.log` (`docs/reference/cli.md` "Log files"; `RUST_LOG` respected,
   `dev/flake-module.nix`).
 - New files must be git-tracked (at least staged) before any flake-mediated command (`just kani`, `nix build`) can see
   them.
-- The GPU path cannot run headless; renderer changes need a real session (see producer-traffic-debug /
-  felis-macos-gui-debug).
+- Renderer pixels: `just test-gpu` runs the GPU tests on lavapipe; the whole client needs a window, which the
+  headless-sway skill gives on Linux (felis-macos-gui-debug on macOS).
 - Windows compiles and lints locally through the mingw cross pass (`just check-windows`); ConPTY / named-pipe behavior
   runs only on CI's `x86_64-windows` runner, never on this machine.
