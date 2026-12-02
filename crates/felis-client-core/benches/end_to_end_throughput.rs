@@ -5,6 +5,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::hint::black_box;
+use std::time::{Duration, Instant};
 
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use felis_client_core::ShadowScreen;
@@ -29,10 +30,54 @@ use graphics::{Graphics, Pipeline};
 use reattach::{Reattach, Window};
 
 use workload::{
-    COLS, PTY_CHUNK_SIZE, REFLOW_NARROW_COLS, REFLOW_WIDE_COLS, ROWS, STREAM_BYTES, apply_diffs,
-    csi_redraw, emit_diffs_with, full_history_grid, plaintext_scroll, reflow_and_replay,
-    reflow_history_grid, repeat_to, shell_prompt,
+    CLEAR_SCREEN, COLS, PTY_CHUNK_SIZE, REFLOW_NARROW_COLS, REFLOW_WIDE_COLS, ROWS, STREAM_BYTES,
+    apply_diffs, csi_redraw, emit_diffs_with, full_history_grid, long_lived_grid, plaintext_scroll,
+    reflow_and_replay, reflow_history_grid, repeat_to, shell_prompt,
 };
+
+/// A long-lived session between bursts, timed burst by burst so the
+/// untimed [`Session::clear_screen`] between them leaves every burst the same
+/// starting screen without paying for it.
+struct Session {
+    parser: Parser,
+    grid: Grid,
+    shadow: Option<ShadowScreen>,
+    scratch: Vec<u8>,
+}
+
+impl Session {
+    fn long_lived(rows: u16, with_shadow: bool) -> Self {
+        Self {
+            parser: Parser::new(),
+            grid: long_lived_grid(rows),
+            shadow: with_shadow.then(|| ShadowScreen::new(rows, COLS)),
+            scratch: Vec::with_capacity(128 * 1024),
+        }
+    }
+
+    /// Returns the session to [`long_lived_grid`]'s starting state, keeping
+    /// the shadow in step. The parser restarts because a truncated workload
+    /// can end inside an escape sequence.
+    fn clear_screen(&mut self) {
+        self.parser = Parser::new();
+        self.parser.advance(&mut self.grid, CLEAR_SCREEN);
+        emit_diffs(&mut self.grid, &mut self.scratch);
+        if let Some(shadow) = &mut self.shadow {
+            apply_diffs(&self.scratch, shadow);
+        }
+    }
+
+    fn time_bursts(&mut self, iters: u64, mut burst: impl FnMut(&mut Self)) -> Duration {
+        let mut total = Duration::ZERO;
+        for _ in 0..iters {
+            self.clear_screen();
+            let start = Instant::now();
+            burst(self);
+            total += start.elapsed();
+        }
+        total
+    }
+}
 
 fn emit_diffs(grid: &mut Grid, scratch: &mut Vec<u8>) {
     emit_diffs_with(grid, scratch, /* coalesce */ true);
@@ -66,16 +111,14 @@ fn bench_throughput(c: &mut Criterion) {
         for (name, bytes) in &inputs {
             daemon.throughput(Throughput::Bytes(bytes.len() as u64));
             daemon.bench_function(*name, |b| {
-                let mut scratch: Vec<u8> = Vec::with_capacity(128 * 1024);
-                b.iter_batched(
-                    || (Parser::new(), Grid::new(ROWS, COLS)),
-                    |(mut parser, mut grid)| {
-                        parser.advance(&mut grid, black_box(bytes));
-                        emit_diffs(&mut grid, &mut scratch);
-                        black_box(scratch.len())
-                    },
-                    BatchSize::SmallInput,
-                );
+                let mut s = Session::long_lived(ROWS, false);
+                b.iter_custom(|iters| {
+                    s.time_bursts(iters, |s| {
+                        s.parser.advance(&mut s.grid, black_box(bytes));
+                        emit_diffs(&mut s.grid, &mut s.scratch);
+                        black_box(s.scratch.len());
+                    })
+                });
             });
         }
         daemon.finish();
@@ -108,23 +151,15 @@ fn bench_throughput(c: &mut Criterion) {
         for (name, bytes) in &inputs {
             e2e.throughput(Throughput::Bytes(bytes.len() as u64));
             e2e.bench_function(*name, |b| {
-                let mut scratch: Vec<u8> = Vec::with_capacity(128 * 1024);
-                b.iter_batched(
-                    || {
-                        (
-                            Parser::new(),
-                            Grid::new(ROWS, COLS),
-                            ShadowScreen::new(ROWS, COLS),
-                        )
-                    },
-                    |(mut parser, mut grid, mut shadow)| {
-                        parser.advance(&mut grid, black_box(bytes));
-                        emit_diffs(&mut grid, &mut scratch);
-                        apply_diffs(&scratch, &mut shadow);
-                        black_box(scratch.len())
-                    },
-                    BatchSize::SmallInput,
-                );
+                let mut s = Session::long_lived(ROWS, true);
+                b.iter_custom(|iters| {
+                    s.time_bursts(iters, |s| {
+                        s.parser.advance(&mut s.grid, black_box(bytes));
+                        emit_diffs(&mut s.grid, &mut s.scratch);
+                        apply_diffs(&s.scratch, s.shadow.as_mut().unwrap());
+                        black_box(s.scratch.len());
+                    })
+                });
             });
         }
         e2e.finish();
@@ -137,29 +172,21 @@ fn bench_throughput(c: &mut Criterion) {
             for (label, batched) in [("batched", true), ("individual", false)] {
                 let id = format!("{name}_{label}");
                 multi.bench_function(&id, |b| {
-                    let mut scratch: Vec<u8> = Vec::with_capacity(128 * 1024);
-                    b.iter_batched(
-                        || {
-                            (
-                                Parser::new(),
-                                Grid::new(ROWS, COLS),
-                                ShadowScreen::new(ROWS, COLS),
-                            )
-                        },
-                        |(mut parser, mut grid, mut shadow)| {
+                    let mut s = Session::long_lived(ROWS, true);
+                    b.iter_custom(|iters| {
+                        s.time_bursts(iters, |s| {
                             for chunk in bytes.chunks(PTY_CHUNK_SIZE) {
-                                parser.advance(&mut grid, black_box(chunk));
+                                s.parser.advance(&mut s.grid, black_box(chunk));
                                 if batched {
-                                    emit_diffs(&mut grid, &mut scratch);
+                                    emit_diffs(&mut s.grid, &mut s.scratch);
                                 } else {
-                                    emit_diffs_individual(&mut grid, &mut scratch);
+                                    emit_diffs_individual(&mut s.grid, &mut s.scratch);
                                 }
-                                apply_diffs(&scratch, &mut shadow);
+                                apply_diffs(&s.scratch, s.shadow.as_mut().unwrap());
                             }
-                            black_box(scratch.len())
-                        },
-                        BatchSize::SmallInput,
-                    );
+                            black_box(s.scratch.len());
+                        })
+                    });
                 });
             }
         }
@@ -185,32 +212,28 @@ fn bench_throughput(c: &mut Criterion) {
                 BatchSize::SmallInput,
             );
         });
-        group.bench_function("parser_grid_no_scroll", |b| {
-            // 200 rows: the 93-line input never reaches the bottom row,
-            // so no scroll fires.
-            b.iter_batched(
-                || (Parser::new(), Grid::new(200, COLS)),
-                |(mut parser, mut grid)| {
-                    parser.advance(&mut grid, black_box(&bytes));
-                },
-                BatchSize::SmallInput,
-            );
-        });
-        group.bench_function("parser_grid_with_scroll", |b| {
-            b.iter_batched(
-                || (Parser::new(), Grid::new(ROWS, COLS)),
-                |(mut parser, mut grid)| {
-                    parser.advance(&mut grid, black_box(&bytes));
-                },
-                BatchSize::SmallInput,
-            );
-        });
+        // 200 rows: the 93-line input never reaches the bottom row, so no
+        // scroll fires.
+        for (name, rows) in [
+            ("parser_grid_no_scroll", 200),
+            ("parser_grid_with_scroll", ROWS),
+        ] {
+            group.bench_function(name, |b| {
+                let mut s = Session::long_lived(rows, false);
+                b.iter_custom(|iters| {
+                    s.time_bursts(iters, |s| {
+                        s.parser.advance(&mut s.grid, black_box(&bytes));
+                    })
+                });
+            });
+        }
         group.finish();
     }
 
-    // 1 MiB (~24k lines) overshoots the default 10 000-row scrollback
-    // cap, so pushes hit the slab recycle path the smaller benches never
-    // leave warmup to reach.
+    // A fresh session's first MiB (~24k lines): the ring pages in as it
+    // fills, then overshoots the default 10 000-row cap into recycling.
+    // The only group that starts from a fresh grid, so it alone carries
+    // the page-fault cost of a session's first lines.
     {
         let mut sb = c.benchmark_group("scrollback_intensive");
         let long_bytes = repeat_to(&plaintext_scroll(), 1024 * 1024);
@@ -231,7 +254,8 @@ fn bench_throughput(c: &mut Criterion) {
                         emit_diffs(&mut grid, &mut scratch);
                         apply_diffs(&scratch, &mut shadow);
                     }
-                    black_box(scratch.len())
+                    black_box(scratch.len());
+                    (parser, grid, shadow)
                 },
                 BatchSize::SmallInput,
             );

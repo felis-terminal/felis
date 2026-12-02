@@ -41,8 +41,8 @@ mod gate {
     use crate::reattach::{Reattach, Session, Window};
     use crate::workload::{
         COLS, PTY_CHUNK_SIZE, REFLOW_NARROW_COLS, REFLOW_WIDE_COLS, ROWS, STREAM_BYTES,
-        apply_diffs, csi_redraw, emit_diffs_with, full_history_grid, plaintext_scroll,
-        reflow_and_replay, reflow_history_grid, repeat_to, shell_prompt,
+        apply_diffs, csi_redraw, emit_diffs_with, full_history_grid, long_lived_grid,
+        plaintext_scroll, reflow_and_replay, reflow_history_grid, repeat_to, shell_prompt,
     };
 
     const SCRATCH_CAPACITY: usize = 128 * 1024;
@@ -76,7 +76,7 @@ mod gate {
             bytes: workload.bytes(),
             scratch: Vec::with_capacity(SCRATCH_CAPACITY),
             parser: Parser::new(),
-            grid: Grid::new(ROWS, COLS),
+            grid: long_lived_grid(ROWS),
         }
     }
 
@@ -94,7 +94,7 @@ mod gate {
             bytes: repeat_to(&workload.bytes(), 32 * STREAM_BYTES),
             scratch: Vec::with_capacity(SCRATCH_CAPACITY),
             parser: Parser::new(),
-            grid: Grid::new(ROWS, COLS),
+            grid: long_lived_grid(ROWS),
             shadow: ShadowScreen::new(ROWS, COLS),
             batched,
         }
@@ -104,17 +104,13 @@ mod gate {
     #[bench::plaintext_scroll(args = (Workload::PlaintextScroll), setup = setup_daemon)]
     #[bench::csi_redraw(args = (Workload::CsiRedraw), setup = setup_daemon)]
     #[bench::shell_prompt(args = (Workload::ShellPrompt), setup = setup_daemon)]
-    fn daemon_side(input: DaemonInput) -> (Vec<u8>, Vec<u8>) {
-        let DaemonInput {
-            bytes,
-            mut scratch,
-            mut parser,
-            mut grid,
-        } = input;
-        parser.advance(&mut grid, black_box(&bytes));
-        emit_diffs_with(&mut grid, &mut scratch, true);
-        black_box(scratch.len());
-        (bytes, scratch)
+    fn daemon_side(mut input: DaemonInput) -> DaemonInput {
+        input
+            .parser
+            .advance(&mut input.grid, black_box(&input.bytes));
+        emit_diffs_with(&mut input.grid, &mut input.scratch, true);
+        black_box(input.scratch.len());
+        input
     }
 
     fn setup_full_history(compact: bool) -> DaemonInput {
@@ -145,22 +141,14 @@ mod gate {
     #[bench::csi_redraw_individual(args = (Workload::CsiRedraw, false), setup = setup_multi)]
     #[bench::shell_prompt_batched(args = (Workload::ShellPrompt, true), setup = setup_multi)]
     #[bench::shell_prompt_individual(args = (Workload::ShellPrompt, false), setup = setup_multi)]
-    fn multi_cycle_end_to_end(input: MultiInput) -> (Vec<u8>, Vec<u8>) {
-        let MultiInput {
-            bytes,
-            mut scratch,
-            mut parser,
-            mut grid,
-            mut shadow,
-            batched,
-        } = input;
-        for chunk in bytes.chunks(PTY_CHUNK_SIZE) {
-            parser.advance(&mut grid, black_box(chunk));
-            emit_diffs_with(&mut grid, &mut scratch, batched);
-            apply_diffs(&scratch, &mut shadow);
+    fn multi_cycle_end_to_end(mut input: MultiInput) -> MultiInput {
+        for chunk in input.bytes.chunks(PTY_CHUNK_SIZE) {
+            input.parser.advance(&mut input.grid, black_box(chunk));
+            emit_diffs_with(&mut input.grid, &mut input.scratch, input.batched);
+            apply_diffs(&input.scratch, &mut input.shadow);
         }
-        black_box(scratch.len());
-        (bytes, scratch)
+        black_box(input.scratch.len());
+        input
     }
 
     pub(crate) struct GraphicsInput {
