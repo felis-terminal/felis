@@ -87,6 +87,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **Daemon**: a shell-integrated session (`OSC 133` prompt marks) whose scrollback is full no longer slows down as it
+  scrolls: dropping the oldest prompt mark used to shift every retained mark, which made a burst of command output ~5x
+  slower than in a fresh session.
 - **Shaders**: the cursor trail draws for a jump that follows an idle moment, such as a program moving the cursor on its
   own, instead of landing on the cursor in the frame that first shows the move. A cursor that moved while hidden, or
   while no post-process shader was loaded, reappears without a trail from where it was before.
