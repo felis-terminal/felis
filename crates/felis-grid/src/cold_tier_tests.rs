@@ -896,6 +896,10 @@ mod footprint {
         let mib = |bytes: u64| bytes as f64 / MIB as f64;
         // Each grid outlives the next one's measurement: a dropped cold
         // tier's heap would serve the next grid and hide its growth.
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "held only to keep each grid alive"
+        )]
         let mut kept = Vec::new();
         for (name, mean) in [("plain", 33usize), ("rich", 65)] {
             let mut p = Parser::new();

@@ -246,7 +246,7 @@ fn bench_graphics(c: &mut Criterion) {
         Graphics::VideoInline,
         Graphics::BrowserReplace,
         Graphics::BrowserDirtyRects,
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         Graphics::BrowserShm,
         Graphics::PatchLayers,
         Graphics::Thumbnails,

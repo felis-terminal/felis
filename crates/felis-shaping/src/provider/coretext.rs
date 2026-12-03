@@ -603,7 +603,7 @@ mod tests {
         let weight = |style| {
             let index = stack.resolve_styled_index('\u{6F22}', style);
             let font = stack.font_at(index, style);
-            crate::metadata::attributes(font.bytes.as_ref().as_ref(), font.index).weight
+            metadata::attributes(font.bytes.as_ref().as_ref(), font.index).weight
         };
         assert!(weight(bold) > weight(FontStyle::REGULAR));
     }

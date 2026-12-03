@@ -163,6 +163,13 @@ impl GlyphSheet {
 #[derive(Clone, Default)]
 pub(crate) struct SheetRegistry(Arc<Mutex<HashMap<SheetKey, Weak<Mutex<GlyphSheet>>>>>);
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(
+        clippy::arc_with_non_send_sync,
+        reason = "CoreText fonts make the sheet !Send on macOS only; one Arc type serves every platform"
+    )
+)]
 impl SheetRegistry {
     fn get_or_create(
         &self,
