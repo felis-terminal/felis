@@ -58,10 +58,10 @@ fn video_inline_rgb(g: &mut Group<'_>) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 struct ShmSegment(String);
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl ShmSegment {
     fn create(name: String, data: &[u8]) -> Self {
         use rustix::shm;
@@ -77,7 +77,7 @@ impl ShmSegment {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl Drop for ShmSegment {
     fn drop(&mut self) {
         let _ = rustix::shm::unlink(self.0.as_str());
@@ -93,9 +93,12 @@ impl Drop for ShmSegment {
 fn video_shm(g: &mut Group<'_>) {
     let dir = tempfile::tempdir().unwrap();
     let variants = [
+        #[cfg(target_os = "linux")]
         ("shm_rgb", 24, 3, false),
+        #[cfg(target_os = "linux")]
         ("shm_rgba", 32, 4, false),
         ("file_rgba", 32, 4, false),
+        #[cfg(target_os = "linux")]
         ("shm_replace_rgba", 32, 4, true),
     ];
     for (w, h) in FULL_FRAMES {
@@ -103,11 +106,12 @@ fn video_shm(g: &mut Group<'_>) {
             let pixels = ui_frame(w, h, bpp, 2);
             let id = if replace { "i=1,p=1," } else { "" };
             let base = format!("a=T,{id}f={f},s={w},v={h},C=1,q=2");
-            let (frame, _segment) = if variant == "file_rgba" {
+            #[cfg(target_os = "linux")]
+            let _segment;
+            let frame = if variant == "file_rgba" {
                 let path = dir.path().join(format!("frame-{w}x{h}.rgba"));
                 std::fs::write(&path, &pixels).unwrap();
-                let frame = command(&format!("{base},t=f"), path.to_str().unwrap().as_bytes());
-                (frame, None)
+                command(&format!("{base},t=f"), path.to_str().unwrap().as_bytes())
             } else {
                 let name = format!("/felis-bench-{}-{variant}-{w}", std::process::id());
                 let controls = if replace {
@@ -115,8 +119,11 @@ fn video_shm(g: &mut Group<'_>) {
                 } else {
                     format!("{base},t=s,m=1")
                 };
-                let frame = command(&controls, name.as_bytes());
-                (frame, Some(ShmSegment::create(name, &pixels)))
+                #[cfg(target_os = "linux")]
+                {
+                    _segment = ShmSegment::create(name.clone(), &pixels);
+                }
+                command(&controls, name.as_bytes())
             };
             let mut s = Session::new(w, h);
             if replace {
@@ -647,7 +654,7 @@ fn lock_hold(c: &mut Criterion) {
         (w, h),
         &zlib_frame,
     );
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         let name = format!("/felis-bench-{}-lock-hold", std::process::id());
         let _segment = ShmSegment::create(name.clone(), &pixels);

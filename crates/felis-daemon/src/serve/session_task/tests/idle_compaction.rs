@@ -9,6 +9,7 @@ use felis_grid::{Grid, SearchOptions, SearchQuery};
 use felis_protocol::messages::SearchSource;
 
 use super::super::idle::{self, IdleProbe, QUIET, Step};
+#[cfg(target_os = "linux")]
 use super::decode_offload::resize_dims;
 use super::*;
 use crate::parse_sink::ParseSignals;
@@ -98,6 +99,10 @@ struct Quiet {
     signals: Arc<ParseSignals>,
     probe: Arc<IdleProbe>,
     twin: ParseCore,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only the Linux RSS test resizes")
+    )]
     sub: SubscriberId,
     rx: mpsc::UnboundedReceiver<OutEvent>,
     shadow: felis_client_core::ShadowScreen,

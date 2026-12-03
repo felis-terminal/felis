@@ -44,7 +44,7 @@ pub(crate) enum Graphics {
     VideoInline,
     BrowserReplace,
     BrowserDirtyRects,
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     BrowserShm,
     PatchLayers,
     Thumbnails,
@@ -57,7 +57,7 @@ impl Graphics {
             Self::VideoInline => "video_inline",
             Self::BrowserReplace => "browser_replace",
             Self::BrowserDirtyRects => "browser_dirty_rects",
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Self::BrowserShm => "browser_shm",
             Self::PatchLayers => "patch_layers",
             Self::Thumbnails => "thumbnails",
@@ -103,7 +103,7 @@ impl Graphics {
                     .collect();
                 return (prelude, writes);
             }
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Self::BrowserShm => {
                 shm_frame(&mut prelude, 0);
                 let writes = (1..=SHM_FRAMES).map(|k| {
@@ -147,7 +147,7 @@ impl Graphics {
     /// The segments a `t=s` workload names, alive while the guard is.
     pub(crate) fn segments(self) -> Segments {
         match self {
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Self::BrowserShm => Segments::create(
                 (0..=SHM_FRAMES)
                     .map(|k| (shm_name(k), page_frame(BROWSER_PAGE.0, BROWSER_PAGE.1, k)))
@@ -191,7 +191,7 @@ impl Graphics {
         let (images, placements, virtual_placements, draws) = match self {
             Self::VideoInline => (4, 4, 0, 4),
             Self::BrowserReplace | Self::BrowserDirtyRects | Self::CellWipes => (1, 1, 0, 1),
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Self::BrowserShm => (1, 1, 0, 1),
             Self::PatchLayers => (65, 65, 0, 65),
             Self::Thumbnails => (64, 0, 64, 64 * 6 * 3),
@@ -235,7 +235,7 @@ impl Graphics {
                 replay.finish();
                 assert!(p.holds(1, &canvas), "{name}: an edit did not land");
             }
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             Self::BrowserShm => {
                 let mut replay = Replay::new(self);
                 for k in 1..=SHM_FRAMES {
@@ -397,16 +397,16 @@ fn browser_update(out: &mut Vec<u8>, edits: &[Edit]) {
     });
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const SHM_FRAMES: u64 = 2;
 
 /// terminal-browser names a fresh segment for every frame.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn shm_name(k: u64) -> String {
     format!("/felis-bench-{}-browser-{k}", std::process::id())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn shm_frame(out: &mut Vec<u8>, k: u64) {
     let (w, h) = BROWSER_PAGE;
     let controls = format!("a=T,f=32,s={w},v={h},t=s,i=1,p=1,C=1,z=0,q=2");
@@ -420,13 +420,16 @@ fn shm_frame(out: &mut Vec<u8>, k: u64) {
 /// pipeline never reaches, so one set of segments serves every run.
 #[derive(Default)]
 #[cfg_attr(
-    not(unix),
-    expect(dead_code, reason = "only Unix names shared-memory segments")
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "macOS shm fds refuse write(2), so only Linux fills a segment"
+    )
 )]
 pub(crate) struct Segments(Vec<String>);
 
 impl Segments {
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn create(segments: Vec<(String, Vec<u8>)>) -> Self {
         use std::io::Write as _;
         let mut names = Vec::new();
@@ -450,7 +453,7 @@ impl Segments {
 
 impl Drop for Segments {
     fn drop(&mut self) {
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         for name in &self.0 {
             let _ = rustix::shm::unlink(name.as_str());
         }
