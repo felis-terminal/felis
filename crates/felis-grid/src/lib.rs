@@ -323,6 +323,7 @@ pub mod images;
 pub mod kitty_graphics;
 pub mod kitty_text_sizing;
 mod link_table;
+mod mark_list;
 mod modes;
 pub mod mouse;
 pub mod notification;
@@ -775,7 +776,7 @@ pub struct Grid {
     /// below the retained-scrollback floor; the daemon's per-connection
     /// cursors translate through [`Self::prompt_marks_pruned`]
     /// (docs/explanation/data-model/scrollback.md).
-    prompt_marks: Vec<PromptMark>,
+    prompt_marks: mark_list::MarkList,
     /// Marks drained from the front of `prompt_marks` over the session's
     /// life: the absolute ordinal of `prompt_marks[i]` is
     /// `prompt_marks_pruned + i`. Saturating.
@@ -1167,7 +1168,7 @@ impl Grid {
             resize_notify_epoch: 0,
             winsize_pixels: (0, 0),
             os_dark: None,
-            prompt_marks: Vec::new(),
+            prompt_marks: mark_list::MarkList::default(),
             prompt_marks_pruned: 0,
             shell_prompt: ShellPrompt::new(),
             capture_command_output: false,
@@ -1475,7 +1476,7 @@ impl Grid {
             .position(|m| m.line >= oldest_retained)
             .unwrap_or(self.prompt_marks.len());
         if keep_from > 0 {
-            self.prompt_marks.drain(..keep_from);
+            self.prompt_marks.prune_front(keep_from);
             self.prompt_marks_pruned = self
                 .prompt_marks_pruned
                 .saturating_add(u64::try_from(keep_from).unwrap_or(u64::MAX));
@@ -2428,7 +2429,7 @@ impl Grid {
         // retained floor and `prune_evicted_marks` drops it.
         self.scrollback_total_pushed =
             base_abs.saturating_add(u64::try_from(win_start).unwrap_or(u64::MAX));
-        for mark in &mut self.prompt_marks {
+        for mark in self.prompt_marks.iter_mut() {
             let Some(j) = mark.line.checked_sub(base_abs) else {
                 continue;
             };

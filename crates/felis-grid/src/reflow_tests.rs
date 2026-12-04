@@ -206,7 +206,7 @@ impl Grid {
 
         self.scrollback_total_pushed =
             base_abs.saturating_add(u64::try_from(win_start).unwrap_or(u64::MAX));
-        for mark in &mut self.prompt_marks {
+        for mark in self.prompt_marks.iter_mut() {
             let Some(j) = mark.line.checked_sub(base_abs) else {
                 continue;
             };
