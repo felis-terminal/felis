@@ -120,6 +120,27 @@ pub(crate) fn full_history_grid(compact: bool) -> Grid {
     grid
 }
 
+/// Where every steady-state burst starts: a long-lived session's cleared
+/// screen, as `clear` leaves it.
+pub(crate) const CLEAR_SCREEN: &[u8] = b"\x1b[H\x1b[2J";
+
+/// A long-lived session ready for its next burst: a full ring of history,
+/// a blank screen, the cursor home. A fresh `Grid` instead pages in its
+/// ring as the burst lands, so a bench built on one measures page faults
+/// and the unmap on drop, the first ~10 000 lines of a session and not
+/// the steady state.
+pub(crate) fn long_lived_grid(rows: u16) -> Grid {
+    let mut parser = Parser::new();
+    let mut grid = Grid::new(rows, COLS);
+    let lines = DEFAULT_SCROLLBACK_ROWS + usize::from(rows);
+    parser.advance(&mut grid, &PLAINTEXT_LINE.repeat(lines));
+    assert_eq!(grid.scrollback().len(), grid.scrollback_capacity());
+    parser.advance(&mut grid, CLEAR_SCREEN);
+    drop(grid.take_pty_effects());
+    grid.damage_mut().clear();
+    grid
+}
+
 /// The daemon's resize of the primary screen: the reflow, then the
 /// full-screen replay it leaves dirty.
 pub(crate) fn reflow_and_replay(grid: &mut Grid, cols: u16, scratch: &mut Vec<u8>) {
