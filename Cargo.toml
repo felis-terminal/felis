@@ -194,8 +194,10 @@ rustix = { version = "1", features = [
 ] }
 # libc over libproc/wrapper crates: avoids pulling bindgen/libclang for isolated calls; already in graph via tokio.
 libc = "0.2"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
+  # No Gdi call site, but WNDCLASSEXW (window_class.rs) is gated on it.
+  "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
