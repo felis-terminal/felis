@@ -27,6 +27,7 @@ pub(crate) fn create_atlas_texture(
         format,
         usage: texture_upload::atlas_usage(mode),
         view_formats: texture_upload::atlas_view_formats(mode, format),
+        texture_binding_view_dimension: None,
     })
 }
 

@@ -349,7 +349,7 @@ impl PostChain {
         }
     }
 
-    pub(crate) fn submitted(&mut self, index: &wgpu::SubmissionIndex) {
+    pub(crate) fn submitted(&mut self, index: Option<&wgpu::SubmissionIndex>) {
         for stage in &mut self.stages {
             stage.submitted(index);
         }
@@ -493,7 +493,7 @@ mod tests {
                 },
             );
             let index = queue.submit([encoder.finish()]);
-            chain.submitted(&index);
+            chain.submitted(index.as_ref());
             let error = crate::warmup::block_on(scope.pop());
             assert_eq!(error.map(|e| e.to_string()), None);
         }
@@ -840,7 +840,7 @@ mod tests {
                 surface.size(),
             );
             let index = queue.submit([encoder.finish()]);
-            chain.submitted(&index);
+            chain.submitted(index.as_ref());
             staging.slice(..).map_async(wgpu::MapMode::Read, |_| ());
             device
                 .poll(wgpu::PollType::wait_indefinitely())

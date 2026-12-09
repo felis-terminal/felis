@@ -61,6 +61,7 @@ impl Renderer {
             format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
         let staging = self.device.create_buffer(&BufferDescriptor {
