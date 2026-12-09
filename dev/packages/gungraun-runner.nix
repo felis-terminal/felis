@@ -9,14 +9,14 @@
 
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "gungraun-runner";
-  version = "0.20.0";
+  version = "0.20.1";
 
   src = fetchCrate {
     inherit (finalAttrs) pname version;
-    hash = "sha256-XZHnq0t5XI/lSAdtP0UYxcaaV/YVZOmT/E7YQWX7jOU=";
+    hash = "sha256-TIvwWtNDwSwbYeAl+1ODaX19WhLSlxNGny0eODFHMJ0=";
   };
 
-  cargoHash = "sha256-nYOFsVAuLw13XObUO4mS4edlv5N/BSHRYPPS1N7y0Os=";
+  cargoHash = "sha256-mIQjRNBRddKMwPMpFZyIWX+wYDWxQK0eHnXoFaHG/H0=";
 
   # Its tests drive valgrind and fixture benchmarks the sandbox cannot run.
   doCheck = false;
