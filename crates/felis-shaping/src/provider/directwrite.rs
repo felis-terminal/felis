@@ -335,8 +335,6 @@ impl SystemFallback for Fallback {
 
 #[expect(
     clippy::inline_always,
-    clippy::ref_as_ptr,
-    trivial_casts,
     reason = "raised inside the code `#[implement]` expands to"
 )]
 mod source {
@@ -447,7 +445,11 @@ fn fallback_locale() -> Vec<u16> {
     let languages: Vec<String> = GlobalizationPreferences::Languages()
         .and_then(|languages| {
             (0..languages.Size()?)
-                .map(|at| languages.GetAt(at).map(|language| language.to_string()))
+                .map(|at| {
+                    languages
+                        .GetAt(at)
+                        .map(|language| language.to_string_lossy())
+                })
                 .collect()
         })
         .unwrap_or_default();

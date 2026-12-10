@@ -158,10 +158,9 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGImage",
 ] }
 # The Windows face provider (felis-shaping): DirectWrite's collection,
-# family matching and per-character fallback. The version wgpu-hal pulls
-# in, so no duplicate; windows-core carries the `#[implement]` macro the
-# fallback's text source needs.
-windows = { version = "0.62", default-features = false, features = [
+# family matching and per-character fallback. windows-core's `proc-macros`
+# carries the `#[implement]` macro the fallback's text source needs.
+windows = { version = "0.101", default-features = false, features = [
   "std",
   "Foundation_Collections",
   "System_UserProfile",
@@ -169,8 +168,9 @@ windows = { version = "0.62", default-features = false, features = [
   "Win32_Graphics_DirectWrite",
   "Win32_System_SystemServices",
 ] }
-windows-core = { version = "0.62", default-features = false, features = [
+windows-core = { version = "0.101", default-features = false, features = [
   "std",
+  "proc-macros",
 ] }
 bytemuck = { version = "1", features = ["derive"] }
 regex = "1"
