@@ -224,3 +224,24 @@ def test_a_second_crate_regression_fails_without_the_accept_label(tmp_path):
 def test_a_regression_exit_is_matched_to_its_own_crate(tmp_path):
     rcs = {"felis-client-core": gungraun.REGRESSION_RC, "felis-shaping": 0}
     assert run_two_crate_verdict(tmp_path, rcs, accepted=True) == 1
+
+
+def lock_with(version: str) -> str:
+    return f'''version = 4
+
+[[package]]
+name = "gungraun-macros"
+version = "0.10.1"
+
+[[package]]
+name = "gungraun"
+version = "{version}"
+'''
+
+
+def test_locked_gungraun_reads_the_gungraun_entry_only():
+    assert gungraun.locked_gungraun(lock_with("0.20.1")) == "0.20.1"
+
+
+def test_locked_gungraun_is_none_without_gungraun():
+    assert gungraun.locked_gungraun("version = 4\n") is None
