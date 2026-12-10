@@ -149,11 +149,14 @@ Each request and stream rides one daemon connection:
 | `notifications`                                              | an observer connection of its own                                    |
 
 The relay never redials. Once the shared connection ends, every request on it fails `daemon_lost` and `Relay::closed`
-says why; a stream on a connection of its own ends with that connection. The session row of a `create` and of an
-`attached` item carries the short id the daemon shortens against its pool, or the full id when the session is gone or
-the shared connection does not answer promptly. `Relay::open` returns an `attach` as soon as the daemon acknowledges it,
-with the session id already in `RelayStream::session`, so the caller of a `create` that it then drops can still name the
-session.
+says why; a stream on a connection of its own ends with that connection. An embedder that replaces such a relay with a
+fresh `Relay::connect` may send a request again on the new one when `Request::is_read` holds (`list`, `info`), it failed
+`daemon_lost`, and the relay it went to reports `Relay::closed`, as a `list` sent while `felis daemon upgrade` replaces
+the daemon can. Any other request may have taken effect before the connection ended. The session row of a `create` and
+of an `attached` item carries the short id the daemon shortens against its pool, or the full id when the session is gone
+or the shared connection does not answer promptly. `Relay::open` returns an `attach` as soon as the daemon acknowledges
+it, with the session id already in `RelayStream::session`, so the caller of a `create` that it then drops can still name
+the session.
 
 A stream's `cancel` (`RelayStream::cancel`, or dropping the stream) releases its daemon side at once and ends it `end`,
 counting the items already read. A `send` is canceled by dropping its request, which closes its connection.
