@@ -6,7 +6,7 @@ gungraun baseline, then benches the current checkout against it with a
 callgrind limit on instructions (Ir). Each crate in GATES carries its
 own `gungraun_gate` bench. gungraun applies the limit; this script owns
 what gungraun cannot know: skipping a crate whose gate the base
-predates, a fresh output home per run, the per-bench report, and the PR
+predates or a base on another gungraun release, a fresh output home per run, the per-bench report, and the PR
 label that accepts a regression.
 
 Exit codes: 0 clean, skipped, or accepted by label; 1 regression, a
@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 GATES = ("felis-client-core", "felis-shaping")
@@ -42,6 +43,13 @@ def label_accepts(labels_json: str) -> bool:
         return False
     labels = json.loads(labels_json)
     return any(label.get("name") == ACCEPT_LABEL for label in labels or [])
+
+
+def locked_gungraun(lock: str) -> str | None:
+    for package in tomllib.loads(lock).get("package", []):
+        if package["name"] == "gungraun":
+            return package["version"]
+    return None
 
 
 def bench_source(package: str) -> str:
@@ -243,6 +251,17 @@ def run_benches(
 
 def cmd_gate(args: argparse.Namespace, repo: Path) -> int:
     base = git(repo, "rev-parse", "--verify", f"{args.base}^{{commit}}").stdout.strip()
+    # The dev shell's gungraun-runner aborts on any other gungraun release,
+    # and it matches only the head's.
+    base_gungraun = locked_gungraun(git(repo, "show", f"{base}:Cargo.lock").stdout)
+    head_gungraun = locked_gungraun((repo / "Cargo.lock").read_text())
+    if base_gungraun != head_gungraun:
+        print(
+            f"bench-gate-ir: base {base[:12]} locks gungraun {base_gungraun} but"
+            f" the head locks {head_gungraun}; the runner cannot bench both, so"
+            " the gate is skipped"
+        )
+        return 0
     base_packages = []
     for package in GATES:
         source = bench_source(package)
