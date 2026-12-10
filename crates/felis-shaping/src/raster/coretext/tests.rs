@@ -14,6 +14,7 @@ use super::{
 use crate::{
     DILATION_THRESHOLDS, Font, FontBytes, GlyphBitmap, GlyphId, GlyphPixels, WGHT, goldens,
     map_face_file, metadata,
+    provider::{FaceSource, ResolvedFace},
     raster::{OutlineBackend, Rasterizer, SkrifaOutlines, tests::corpus},
     test_support::pinned,
 };
@@ -222,8 +223,9 @@ struct Pair {
     skrifa: GlyphBitmap,
 }
 
-/// Both drawings of `glyph`, `None` where skrifa's box is empty or past
-/// the budget; inside it, a drawing either rasterizer fails is an error.
+/// Both drawings of `glyph`, CoreText's in the box [`CoreTextOutlines`]
+/// gives it; `None` where that box is empty or past the budget; inside
+/// it, a drawing either rasterizer fails is an error.
 fn pair(
     ct: &mut CoreTextOutlines,
     sk: &mut SkrifaOutlines,
@@ -231,16 +233,16 @@ fn pair(
     glyph: GlyphId,
     px: f32,
 ) -> Result<Option<Pair>, String> {
-    let Some(ink_box) = sk.layer_box(font, glyph, px) else {
+    let ctf = ct
+        .font(font, px)
+        .ok_or_else(|| "CoreText did not open the face".to_owned())?;
+    let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
+    let Some(ink_box) = ct.ink_box(&ctf, id, px) else {
         return Ok(None);
     };
     if ink_box[2] <= ink_box[0] || ink_box[1] <= ink_box[3] {
         return Ok(None);
     }
-    let ctf = ct
-        .font(font, px)
-        .ok_or_else(|| "CoreText did not open the face".to_owned())?;
-    let id = CGGlyph::try_from(glyph).expect("a 16-bit glyph id");
     let canvas = Canvas::draw(&ctf, id, ink_box, px, font_smoothing().smooths())
         .map_err(|_| "CoreText drew no canvas".to_owned())?;
     let core_text = GlyphBitmap::from(lane_of(&canvas, LANE_FILLS.len() - 1));
@@ -496,20 +498,17 @@ fn variable() -> Font {
 #[test]
 fn a_variable_face_draws_at_the_instance_felis_shapes() {
     let var = variable();
-    let (mut ct, mut sk) = (CoreTextOutlines::default(), SkrifaOutlines::default());
+    let mut ct = CoreTextOutlines::default();
     let regular = var.at_style(400, false).expect("the face has wght");
     let bold = var.at_style(700, false).expect("the face has wght");
-    let draw = |ct: &mut CoreTextOutlines, sk: &mut SkrifaOutlines, font: &Font| {
+    let draw = |ct: &mut CoreTextOutlines, font: &Font| {
         let glyph = font.glyph_for('m').expect("the face maps m");
-        match ct.coverage(sk, font, glyph, 24.0) {
+        match ct.coverage(font, glyph, 24.0) {
             Drawn::Glyph(bitmap) => bitmap.into_pixels().as_bytes().to_vec(),
             _ => panic!("CoreText draws the instance"),
         }
     };
-    assert_ne!(
-        draw(&mut ct, &mut sk, &regular),
-        draw(&mut ct, &mut sk, &bold)
-    );
+    assert_ne!(draw(&mut ct, &regular), draw(&mut ct, &bold));
     check_faces(&[("wght 400".into(), regular), ("wght 700".into(), bold)]);
 }
 
@@ -594,7 +593,7 @@ fn a_color_faces_outline_draws_through_skrifa() {
 #[test]
 fn an_empty_or_unknown_glyph_draws_nothing() {
     let font = Font::load_test_font();
-    let (mut ct, mut sk) = (CoreTextOutlines::default(), SkrifaOutlines::default());
+    let mut ct = CoreTextOutlines::default();
     let space = font.glyph_for(' ').expect("the face maps space");
     let past = u32::from(
         skrifa::FontRef::from_index(font.bytes.as_ref().as_ref(), font.index)
@@ -603,13 +602,10 @@ fn an_empty_or_unknown_glyph_draws_nothing() {
             .num_glyphs(),
     );
     for glyph in [space, past] {
-        assert!(matches!(
-            ct.coverage(&mut sk, &font, glyph, 16.0),
-            Drawn::Nothing
-        ));
+        assert!(matches!(ct.coverage(&font, glyph, 16.0), Drawn::Nothing));
     }
     assert!(matches!(
-        ct.coverage(&mut sk, &font, u32::from(u16::MAX) + 1, 16.0),
+        ct.coverage(&font, u32::from(u16::MAX) + 1, 16.0),
         Drawn::Skrifa
     ));
 }
@@ -827,4 +823,58 @@ fn smoothing_steps_its_dilation_at_the_thresholds() {
             }
         }
     }
+}
+
+/// macOS 26's Han fallback for a user with no Han language; its outlines
+/// are in Apple's `hvgl` table, which skrifa does not read.
+const PINGFANG_UI: &str =
+    "/System/Library/PrivateFrameworks/FontServices.framework/Resources/Reserved/PingFangUI.ttc";
+
+fn load_file(path: &Path) -> Font {
+    Font::load_resolved(ResolvedFace {
+        source: FaceSource::File(path.into()),
+        index: 0,
+        instance: None,
+        slanted: false,
+        hinting: None,
+    })
+    .expect("the face loads")
+}
+
+#[test]
+fn a_face_with_hvgl_outlines_draws_its_han() {
+    let font = load_file(Path::new(PINGFANG_UI));
+    let px = 28.0;
+    let glyph = font.glyph_for('日').expect("PingFang maps 日");
+    let drawn = Rasterizer::default().rasterize(&font, glyph, px);
+    assert!(!drawn.is_blank(), "日 drew blank");
+    let [left, top, right, bottom] = ink_box(&drawn);
+    #[expect(clippy::cast_possible_truncation, reason = "a small integral size")]
+    let em = px as i32;
+    assert!(
+        0 <= left && right <= em && -em / 2 < bottom && top <= em,
+        "日's ink {:?} leaves its em box",
+        [left, top, right, bottom]
+    );
+}
+
+#[test]
+fn a_file_replaced_after_mapping_no_longer_names_the_mapped_face() {
+    let dir = std::env::temp_dir().join(format!("felis-face-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("Menlo.ttc");
+    std::fs::copy(MENLO, &path).expect("copy Menlo");
+    let font = load_file(&path);
+    let file = font.file.as_deref().expect("a file-backed face");
+    let before = file.unchanged_path().is_some();
+    let replacement = dir.join("replacement.ttc");
+    std::fs::copy(MENLO, &replacement).expect("copy Menlo again");
+    std::fs::rename(&replacement, &path).expect("replace the file");
+    let after = file.unchanged_path().is_some();
+    std::fs::remove_dir_all(&dir).expect("remove temp dir");
+    assert!(before, "the mapped file read as changed");
+    assert!(
+        !after,
+        "a byte-identical replacement read as the mapped file"
+    );
 }
