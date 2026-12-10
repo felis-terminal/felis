@@ -87,6 +87,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **Fonts**: on macOS 26, Han characters no longer draw as blank cells when the system fallback picks a face whose
+  outlines are in Apple's `hvgl` table, such as PingFang UI for a user whose languages include no Han language.
 - **Daemon**: a shell-integrated session (`OSC 133` prompt marks) whose scrollback is full no longer slows down as it
   scrolls: dropping the oldest prompt mark used to shift every retained mark, which made a burst of command output ~5x
   slower than in a fresh session.

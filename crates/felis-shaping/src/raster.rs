@@ -73,8 +73,7 @@ impl RasterOptions {
     }
 
     /// CoreText draws, so text has the weight every native window draws;
-    /// it never grid-fits, so the box it draws into comes from the
-    /// unhinted outline.
+    /// it never grid-fits, so skrifa's boxes stay unhinted to match.
     #[cfg(target_os = "macos")]
     const fn platform() -> Self {
         Self {
@@ -152,7 +151,7 @@ impl Rasterizer {
         // their color rendering into the mask.
         #[cfg(target_os = "macos")]
         if font.raster.outlines == Outlines::CoreText && !font.color_tables {
-            match self.core_text.coverage(&mut self.outlines, font, glyph, px) {
+            match self.core_text.coverage(font, glyph, px) {
                 coretext::Drawn::Glyph(bitmap) => return Some(bitmap),
                 coretext::Drawn::Nothing => return None,
                 coretext::Drawn::Skrifa => {}
@@ -249,9 +248,8 @@ impl SkrifaOutlines {
         })
     }
 
-    /// The pixel box a `COLR` layer's coverage, or a CoreText outline
-    /// before its dilation, is drawn into, as the face hints it; empty for
-    /// a glyph that draws nothing.
+    /// The pixel box a `COLR` layer's coverage is drawn into, as the face
+    /// hints it; empty for a glyph that draws nothing.
     fn layer_box(&mut self, font: &Font, glyph: GlyphId, px: f32) -> Option<[i32; 4]> {
         self.with_layer_path(font, glyph, px, |path, segments| match path {
             Some(path) => coverage::pixel_box(path, px, segments),

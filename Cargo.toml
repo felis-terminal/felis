@@ -156,6 +156,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
   "CGColorSpace",
   "CGContext",
   "CGImage",
+  "CGPath",
 ] }
 # The Windows face provider (felis-shaping): DirectWrite's collection,
 # family matching and per-character fallback. windows-core's `proc-macros`

@@ -1,18 +1,21 @@
 //! CoreText draws a macOS face's outlines, dilated by the platform's font
 //! smoothing as every native window draws them. The face is CoreText's
-//! reading of felis's own bytes, so its glyph ids are the shaper's; the
-//! box it draws into is the unhinted outline's, grown by a pad for the
-//! dilation, and everything else stays on felis's side.
+//! reading of the file or bytes felis shapes with, so its glyph ids are the
+//! shaper's; the box it draws into is CoreText's own outline's, grown by a
+//! pad for the dilation, and everything else stays on felis's side.
 
-use std::{collections::HashSet, ffi::c_void, ptr::NonNull, sync::Arc, sync::OnceLock};
+use std::{
+    collections::HashSet, ffi::c_void, path::Path, ptr, ptr::NonNull, sync::Arc, sync::OnceLock,
+};
 
 use objc2_core_foundation::{
     CFAllocator, CFAllocatorContext, CFArray, CFBoolean, CFData, CFDictionary, CFIndex, CFNumber,
-    CFPreferencesCopyAppValue, CFRetained, CFString, CFType, CGAffineTransform, CGPoint, CGRect,
-    CGSize, kCFPreferencesCurrentApplication,
+    CFPreferencesCopyAppValue, CFRetained, CFString, CFType, CFURL, CGAffineTransform, CGPoint,
+    CGRect, CGSize, kCFPreferencesCurrentApplication,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGGlyph, CGImageAlphaInfo, CGTextDrawingMode,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGGlyph, CGImageAlphaInfo, CGPath,
+    CGPathElement, CGPathElementType, CGTextDrawingMode,
 };
 use objc2_core_text::{
     CTFont, CTFontDescriptor, kCTFontNameAttribute, kCTFontOpticalSizeAttribute,
@@ -21,8 +24,8 @@ use objc2_core_text::{
 use skrifa::raw::{TableProvider, types::NameId};
 use tracing::debug;
 
-use super::{SkrifaOutlines, coverage};
-use crate::{Font, FontBytes, GlyphBitmap, GlyphId, GlyphPixels, metadata};
+use super::coverage::{self, PathEl, Point};
+use crate::{FaceFile, Font, FontBytes, GlyphBitmap, GlyphId, GlyphPixels, metadata};
 
 #[cfg(test)]
 mod tests;
@@ -132,32 +135,28 @@ pub(crate) struct CoreTextOutlines {
     /// Faces CoreText cannot draw, by font id; they draw through skrifa.
     failed: HashSet<u64>,
     clock: u64,
+    path: Vec<PathEl>,
+    segments: Vec<[f32; 4]>,
 }
 
 impl CoreTextOutlines {
-    pub(crate) fn coverage(
-        &mut self,
-        skrifa: &mut SkrifaOutlines,
-        font: &Font,
-        glyph: GlyphId,
-        px: f32,
-    ) -> Drawn {
+    pub(crate) fn coverage(&mut self, font: &Font, glyph: GlyphId, px: f32) -> Drawn {
         let Ok(id) = CGGlyph::try_from(glyph) else {
             return Drawn::Skrifa;
         };
         if !(px.is_finite() && px > 0.0) {
             return Drawn::Nothing;
         }
-        let Some(ink_box) = skrifa.layer_box(font, glyph, px) else {
+        let Some(ct) = self.font(font, px) else {
+            return Drawn::Skrifa;
+        };
+        let Some(ink_box) = self.ink_box(&ct, id, px) else {
             return Drawn::Nothing;
         };
         let [left, top, right, bottom] = ink_box;
         if right <= left || top <= bottom {
             return Drawn::Nothing;
         }
-        let Some(ct) = self.font(font, px) else {
-            return Drawn::Skrifa;
-        };
         let canvas = match Canvas::draw(&ct, id, ink_box, px, font_smoothing().smooths()) {
             Ok(canvas) => canvas,
             Err(Unpainted::OverLimit) => return Drawn::Nothing,
@@ -175,6 +174,26 @@ impl CoreTextOutlines {
             mask.top,
             GlyphPixels::Lanes(mask.data),
         ))
+    }
+
+    /// The pixel box of the outline CoreText draws, as
+    /// [`coverage::pixel_box`] rounds it; `None` over a raster limit.
+    fn ink_box(&mut self, ct: &CTFont, glyph: CGGlyph, px: f32) -> Option<[i32; 4]> {
+        self.path.clear();
+        // SAFETY: a null matrix asks for the identity transform.
+        let Some(outline) = (unsafe { ct.path_for_glyph(glyph, ptr::null()) }) else {
+            return Some([0; 4]);
+        };
+        // SAFETY: `collect_element` is handed `&mut self.path`, which
+        // outlives the call; CoreGraphics calls it only during `apply`.
+        unsafe {
+            CGPath::apply(
+                Some(&outline),
+                (&raw mut self.path).cast(),
+                Some(collect_element),
+            );
+        }
+        coverage::pixel_box(&self.path, px, &mut self.segments)
     }
 
     /// `font` at `px` as CoreText draws it, `None` for a face it cannot
@@ -231,6 +250,36 @@ impl CoreTextOutlines {
     }
 }
 
+unsafe extern "C-unwind" fn collect_element(info: *mut c_void, element: NonNull<CGPathElement>) {
+    // SAFETY: `info` is the `Vec` `ink_box` passed to `CGPath::apply`,
+    // borrowed by nothing else during the call.
+    let path = unsafe { &mut *info.cast::<Vec<PathEl>>() };
+    // SAFETY: CoreGraphics passes a live element for the callback's
+    // duration.
+    let element = unsafe { element.as_ref() };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "glyph coordinates at a raster size"
+    )]
+    let point = |at: usize| {
+        // SAFETY: CoreGraphics documents the point count for each element
+        // type; each arm reads within it.
+        let p = unsafe { element.points.add(at).read() };
+        Point {
+            x: p.x as f32,
+            y: p.y as f32,
+        }
+    };
+    path.push(match element.r#type {
+        CGPathElementType::MoveToPoint => PathEl::MoveTo(point(0)),
+        CGPathElementType::AddLineToPoint => PathEl::LineTo(point(0)),
+        CGPathElementType::AddQuadCurveToPoint => PathEl::QuadTo([point(0), point(1)]),
+        CGPathElementType::AddCurveToPoint => PathEl::CurveTo([point(0), point(1), point(2)]),
+        CGPathElementType::CloseSubpath => PathEl::Close,
+        _ => return,
+    });
+}
+
 fn replace_oldest<T>(slots: &mut Vec<T>, slot: T, used: impl Fn(&T) -> u64) {
     if slots.len() < FONT_SLOTS {
         slots.push(slot);
@@ -240,24 +289,47 @@ fn replace_oldest<T>(slots: &mut Vec<T>, slot: T, used: impl Fn(&T) -> u64) {
 }
 
 /// The descriptor for `font`'s face at its variation position, read from
-/// its own bytes. A collection's member is picked by PostScript name, as
+/// its own bytes, or from its file where CoreText reads no such face from
+/// the bytes and the file is still the revision mapped. A collection's member is picked by PostScript name, as
 /// CoreText does not say its array follows the collection's order.
 fn open(font: &Font) -> Result<CFRetained<CTFontDescriptor>, &'static str> {
     let name = metadata::any_name(&font.face, NameId::POSTSCRIPT_NAME)
         .ok_or("the face has no PostScript name")?;
     let data = shared_data(&font.bytes).ok_or("CoreFoundation wraps no data")?;
-    let descriptors = descriptors_from_data(&data).ok_or("CoreText reads no face")?;
+    let from_data = descriptors_from_data(&data)
+        .map(|descriptors| named(descriptors, &name))
+        .transpose()?
+        .flatten();
+    let member = if let Some(member) = from_data {
+        member
+    } else {
+        let path = font
+            .file
+            .as_deref()
+            .and_then(FaceFile::unchanged_path)
+            .ok_or("CoreText reads no face from the bytes")?;
+        let from_file = descriptors_from_file(path).ok_or("CoreText reads no face")?;
+        named(from_file, &name)?.ok_or("no face carries the PostScript name")?
+    };
+    copy_with_attributes(&member, &instance_attributes(font)).ok_or("CoreText copies no descriptor")
+}
+
+/// The one descriptor in `descriptors` named `name`.
+fn named(
+    descriptors: CFRetained<CFArray>,
+    name: &str,
+) -> Result<Option<CFRetained<CTFontDescriptor>>, &'static str> {
     // SAFETY: CoreText documents the array as holding font descriptors.
     let descriptors =
         unsafe { CFRetained::cast_unchecked::<CFArray<CTFontDescriptor>>(descriptors) };
     let mut named = descriptors
         .iter()
-        .filter(|descriptor| post_script_name(descriptor).as_deref() == Some(name.as_str()));
-    let member = named.next().ok_or("no face carries the PostScript name")?;
+        .filter(|descriptor| post_script_name(descriptor).as_deref() == Some(name));
+    let member = named.next();
     if named.next().is_some() {
         return Err("two faces carry the PostScript name");
     }
-    copy_with_attributes(&member, &instance_attributes(font)).ok_or("CoreText copies no descriptor")
+    Ok(member)
 }
 
 /// The descriptor's font at `px`, once the glyph count and the variation
@@ -409,6 +481,22 @@ fn descriptors_from_data(data: &CFData) -> Option<CFRetained<CFArray>> {
     Some(unsafe { CFRetained::from_raw(array) })
 }
 
+/// The file's descriptors, for a face CoreText reads nothing of from its
+/// bytes: the dot-named system fonts such as `PingFangUI.ttc`.
+fn descriptors_from_file(path: &Path) -> Option<CFRetained<CFArray>> {
+    unsafe extern "C-unwind" {
+        fn CTFontManagerCreateFontDescriptorsFromURL(url: &CFURL) -> Option<NonNull<CFArray>>;
+    }
+    if fault(Fault::Descriptors) {
+        return None;
+    }
+    let url = CFURL::from_file_path(path)?;
+    // SAFETY: `url` is a live CFURL; the call returns a +1 array or NULL.
+    let array = unsafe { CTFontManagerCreateFontDescriptorsFromURL(&url) }?;
+    // SAFETY: a Create call's result is owned by the caller.
+    Some(unsafe { CFRetained::from_raw(array) })
+}
+
 fn copy_with_attributes(
     descriptor: &CTFontDescriptor,
     attributes: &CFDictionary<CFString, CFType>,
@@ -445,7 +533,7 @@ fn font_from_descriptor(descriptor: &CTFontDescriptor, px: f64) -> Option<CFReta
     }
     // SAFETY: a null matrix asks for the identity transform; the result is
     // a +1 font or NULL.
-    let font = unsafe { CTFontCreateWithFontDescriptor(descriptor, px, std::ptr::null()) }?;
+    let font = unsafe { CTFontCreateWithFontDescriptor(descriptor, px, ptr::null()) }?;
     // SAFETY: a Create call's result is owned by the caller.
     Some(unsafe { CFRetained::from_raw(font) })
 }

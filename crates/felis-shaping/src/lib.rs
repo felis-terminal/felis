@@ -170,6 +170,7 @@ impl FontStyle {
 
 pub struct Font {
     bytes: FontBytes,
+    file: Option<Arc<FaceFile>>,
     index: u32,
     /// Whether the color sources are tried for this view.
     color: bool,
@@ -268,9 +269,12 @@ impl Font {
 
     fn load_resolved(face: ResolvedFace) -> Result<Self, ShapingError> {
         let (face_index, instance, hinting) = (face.index, face.instance, face.hinting);
-        let bytes: FontBytes = match face.source {
-            FaceSource::Shared(bytes) => bytes,
-            FaceSource::File(path) => Arc::new(map_face_file(&path)?),
+        let (bytes, file): (FontBytes, _) = match face.source {
+            FaceSource::Shared(bytes) => (bytes, None),
+            FaceSource::File(path) => {
+                let (map, stamp) = map_face_file_stamped(&path)?;
+                (Arc::new(map), Some(Arc::new(FaceFile { path, stamp })))
+            }
         };
         let face = untracked_face(&bytes, face_index)
             .ok_or_else(|| ShapingError::BadFont("skrifa::Font::new returned None".into()))?;
@@ -280,6 +284,7 @@ impl Font {
                 .is_empty();
         let font = Self {
             bytes,
+            file,
             index: face_index,
             color,
             color_tables: color,
@@ -338,6 +343,7 @@ impl Font {
             .build();
         Self {
             bytes: self.bytes.clone(),
+            file: self.file.clone(),
             index: self.index,
             color: self.color,
             color_tables: self.color_tables,
@@ -697,9 +703,63 @@ fn system_provider() -> Result<provider::directwrite::DirectWrite, ShapingError>
 // Mapped rather than read: a 183 MB emoji face read into a `Vec` is dirty
 // heap instead of reclaimable page cache
 // (docs/explanation/rendering/text-shaping.md "Font loading").
+/// The file a face's bytes were mapped from, and the revision mapped.
+pub(crate) struct FaceFile {
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "CoreText alone reads it")
+    )]
+    path: std::path::PathBuf,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "CoreText alone reads it")
+    )]
+    stamp: FileStamp,
+}
+
+impl FaceFile {
+    /// The path, while it still names the revision that was mapped.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn unchanged_path(&self) -> Option<&std::path::Path> {
+        let now = std::fs::metadata(&self.path).ok()?;
+        (FileStamp::of(&now) == self.stamp).then_some(self.path.as_path())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino()),
+        }
+    }
+}
+
 fn map_face_file(path: &std::path::Path) -> Result<memmap2::Mmap, ShapingError> {
+    map_face_file_stamped(path).map(|(map, _)| map)
+}
+
+fn map_face_file_stamped(
+    path: &std::path::Path,
+) -> Result<(memmap2::Mmap, FileStamp), ShapingError> {
     let file = std::fs::File::open(path)
         .map_err(|e| ShapingError::BadFont(format!("open {}: {e}", path.display())))?;
+    let stamp = file
+        .metadata()
+        .map(|meta| FileStamp::of(&meta))
+        .map_err(|e| ShapingError::BadFont(format!("stat {}: {e}", path.display())))?;
     // SAFETY: `path` is a provider-discovered face under a
     // system font root: root-owned, read-only, not mutated
     // for the process lifetime
@@ -709,8 +769,9 @@ fn map_face_file(path: &std::path::Path) -> Result<memmap2::Mmap, ShapingError> 
     // truncated while mapped, which does not happen for
     // these immutable OS assets. This is the same trade-off
     // FreeType's path-based `FT_New_Face` accepts.
-    unsafe { memmap2::Mmap::map(&file) }
-        .map_err(|e| ShapingError::BadFont(format!("mmap {}: {e}", path.display())))
+    let map = unsafe { memmap2::Mmap::map(&file) }
+        .map_err(|e| ShapingError::BadFont(format!("mmap {}: {e}", path.display())))?;
+    Ok((map, stamp))
 }
 
 /// A family name an installed face carries, with what its faces declare.
