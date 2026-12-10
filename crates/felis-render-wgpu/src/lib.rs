@@ -329,6 +329,7 @@ async fn request_device(adapter: &Adapter) -> Result<(Device, Queue), RendererEr
             label: Some("felis-render-wgpu device"),
             required_features: UploadMode::for_adapter(adapter).required_features(),
             required_limits: adapter.limits(),
+            default_queue: wgpu::QueueDescriptor::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             // Not `Performance`: on NVIDIA/Vulkan its pre-mapped
             // allocator blocks add ~120 MB to RSS (142 MB vs 22 MB on
@@ -1040,7 +1041,7 @@ impl Renderer {
         let submission = self.queue.submit(std::iter::once(encoder.finish()));
         drop(sheet);
         self.broken = false;
-        self.mark_instances_submitted(&submission);
+        self.mark_instances_submitted(submission.as_ref());
         target.finish(acquired, &self.queue);
         Ok(RenderOutcome {
             repaint: std::mem::replace(&mut self.glyph_repaint_pending, false),
@@ -1359,7 +1360,7 @@ impl Renderer {
         counts
     }
 
-    fn mark_instances_submitted(&mut self, submission: &wgpu::SubmissionIndex) {
+    fn mark_instances_submitted(&mut self, submission: Option<&wgpu::SubmissionIndex>) {
         self.bg_buffer.submitted(submission);
         self.fg_buffer.submitted(submission);
         self.deco_buffer.submitted(submission);
@@ -1657,7 +1658,7 @@ impl CellPipelines {
         let module = &layouts.module;
         let linear_correction = [(
             "linear_correction",
-            f64::from(u8::from(text_alpha_correction && format.is_srgb())),
+            f64::from(u8::from(text_alpha_correction && format.has_srgb_suffix())),
         )];
         let [d1, d2, d3, d4] = felis_shaping::DILATION_THRESHOLDS.map(f64::from);
         let fg_constants = [

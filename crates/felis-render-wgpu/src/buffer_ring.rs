@@ -203,10 +203,11 @@ impl BufferRing {
     }
 
     /// Records the submission that read the current slot, so reusing it
-    /// waits on that submission rather than on whatever is newest.
-    pub(crate) fn submitted(&mut self, index: &SubmissionIndex) {
+    /// waits on that submission rather than on whatever is newest; `None`
+    /// (a submission that did not start) waits on everything instead.
+    pub(crate) fn submitted(&mut self, index: Option<&SubmissionIndex>) {
         if let Store::Mapped { slots, current } = &mut self.store {
-            slots[*current].last_submission = Some(index.clone());
+            slots[*current].last_submission = index.cloned();
         }
     }
 }
@@ -238,7 +239,7 @@ impl<T> GrowingInstanceBuffer<T> {
         self.ring.write_rows(device, queue, bytes, rows);
     }
 
-    pub(crate) fn submitted(&mut self, index: &SubmissionIndex) {
+    pub(crate) fn submitted(&mut self, index: Option<&SubmissionIndex>) {
         self.ring.submitted(index);
     }
 }
@@ -282,7 +283,7 @@ impl UniformRing {
         self.bind_group.as_ref().map(|(_, g)| g)
     }
 
-    pub(crate) fn submitted(&mut self, index: &SubmissionIndex) {
+    pub(crate) fn submitted(&mut self, index: Option<&SubmissionIndex>) {
         self.ring.submitted(index);
     }
 }

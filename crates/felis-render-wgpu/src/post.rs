@@ -502,7 +502,7 @@ impl PostStage {
         self.history
     }
 
-    pub(crate) fn submitted(&mut self, index: &wgpu::SubmissionIndex) {
+    pub(crate) fn submitted(&mut self, index: Option<&wgpu::SubmissionIndex>) {
         self.uniforms_ring.submitted(index);
     }
 
@@ -916,6 +916,7 @@ pub(crate) fn create_target(
             | TextureUsages::COPY_SRC
             | TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&TextureViewDescriptor::default());
     (texture, view)

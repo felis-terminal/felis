@@ -220,6 +220,7 @@ fn small_sheet_context(side: u32) -> RenderContext {
                     max_texture_dimension_2d: side,
                     ..adapter.limits()
                 },
+                default_queue: wgpu::QueueDescriptor::default(),
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 memory_hints: MemoryHints::MemoryUsage,
                 trace: Trace::Off,

@@ -135,7 +135,7 @@ impl SurfaceTarget {
             .formats
             .iter()
             .copied()
-            .find(TextureFormat::is_srgb)
+            .find(TextureFormat::has_srgb_suffix)
             .or_else(|| caps.formats.first().copied())
             .ok_or(RendererError::NoFormat)?;
         let opacity = background_opacity.map_or(1.0, |a| a.clamp(0.0, 1.0));
@@ -389,6 +389,7 @@ fn create_texture(
         format: TEXTURE_FORMAT,
         usage,
         view_formats: &[TextureFormat::Rgba8Unorm],
+        texture_binding_view_dimension: None,
     });
     let view_srgb = texture.create_view(&TextureViewDescriptor::default());
     let view_unorm = texture.create_view(&TextureViewDescriptor {
