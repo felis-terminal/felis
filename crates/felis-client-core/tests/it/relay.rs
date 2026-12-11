@@ -782,3 +782,25 @@ async fn a_lost_daemon_ends_an_attach_after_what_it_already_sent() {
     assert_eq!(after.kind, ErrorKind::DaemonLost);
     assert!(relay.closed().is_some());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_failed_on_an_ended_relay_is_answered_on_a_fresh_one() {
+    let tmp = private_dir();
+    let socket = daemon(&tmp);
+    let proxy = Proxy::start(tmp.path().join("proxy.sock"), socket.clone());
+    let relay = relay_on(&proxy.path, Theme::default()).await;
+    let session = create(&relay, "exec sleep 600").await;
+    proxy.cut();
+
+    let read = Request::Info { session };
+    assert!(read.is_read());
+    let failed = relay.request(read.clone()).await.unwrap_err();
+    assert_eq!(failed.kind, ErrorKind::DaemonLost);
+    assert!(relay.closed().is_some());
+
+    let fresh = relay_on(&socket, Theme::default()).await;
+    assert!(matches!(
+        fresh.request(read).await,
+        Ok(OpResult::Info { .. })
+    ));
+}

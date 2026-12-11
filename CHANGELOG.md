@@ -68,6 +68,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 - **Library**: `felis-client-core`'s `RelayConfig::local_spawn` names the `DaemonCommand` `Relay::connect` starts when a
   local carrier's socket is cold, so an embedder no longer dials once to spawn and again to relay; `None` only dials.
   `Relay::connect` fails with a `SpawnConnectError`.
+- **Library**: `felis-client-core`'s `json::Request::is_read` tells the requests that change no daemon state (`list`,
+  `info`), which an embedder may send again on a relay it redialed after the shared connection ended.
 - **Library**: `felis-client-core::json::negotiate` takes the whole `ClientHello`, and `Ledger::new` the `Agreed`
   version and minor a `ServerHello::agreed` returns; `ClientHello::offer` is this build's own `hello`. The relay's
   observer items convert with `Item::try_from` in place of `NotificationJson::try_from`.

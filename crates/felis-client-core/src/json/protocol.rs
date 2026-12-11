@@ -985,6 +985,16 @@ impl Request {
             Self::Send { .. } => "send",
         }
     }
+
+    /// Whether the daemon answers it without changing any state, so
+    /// sending it again cannot repeat an effect.
+    #[must_use]
+    pub const fn is_read(&self) -> bool {
+        match self {
+            Self::List | Self::Info { .. } => true,
+            Self::Create { .. } | Self::Kill { .. } | Self::Tag { .. } | Self::Send { .. } => false,
+        }
+    }
 }
 
 impl OpResult {
