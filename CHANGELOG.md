@@ -77,6 +77,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   directory (`~/.local/share/felis/terminfo/` on Linux, `~/Library/Application Support/felis/terminfo/` on macOS), which
   it lists in every session's `TERMINFO_DIRS`, so sessions resolve `TERM=xterm-felis` whichever executable started the
   daemon. Sessions no longer read the install tree's `share/terminfo`.
+- Character widths, emoji presentation and grapheme clusters follow Unicode 18 instead of Unicode 17: an emoji that
+  version adds takes two cells and is drawn in color, and a combining mark it adds joins the character before it.
 
 ### Removed
 

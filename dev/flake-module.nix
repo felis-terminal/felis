@@ -81,9 +81,9 @@
       # the property tables unicode-width does not expose from it, and a
       # skew between the two draws an emoji in one cell.
       ucd = pkgs.fetchzip {
-        url = "https://www.unicode.org/Public/17.0.0/ucd/UCD.zip";
+        url = "https://www.unicode.org/Public/18.0.0/ucd/UCD.zip";
         stripRoot = false;
-        hash = "sha256-k2OFy8xPvn+Bboyr1EsmZNeVDOglvk2kSZ+H17YaX60=";
+        hash = "sha256-xD3LVehqP02v8fsF01BmogKljnjQxnfdc6iqLTcu7FQ=";
       };
 
       # Noto Sans Mono is excluded so Family::Monospace resolves to Monaspace in shaping tests.
