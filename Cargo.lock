@@ -890,9 +890,9 @@ dependencies = [
 
 [[package]]
 name = "conpty-bin-vendored"
-version = "1.25.2609300030"
+version = "1.25.2611090010"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "daa0dd037769bb46a68d776940d3d867baad4d04c32ffba4c83dfe89716b153c"
+checksum = "0530968f102ec9a966157425325ded668e3c4ce410fa8eb4ab4ff1912a9f311f"
 
 [[package]]
 name = "console"
