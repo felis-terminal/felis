@@ -218,7 +218,7 @@ windows-sys = { version = "0.101", features = [
 raw-window-handle = "0.6"
 directories = "6"
 # `=`: every release is 1.x, so a caret requirement would let `cargo update` swap the embedded host.
-conpty-bin-vendored = "=1.25.2609300030"
+conpty-bin-vendored = "=1.25.2611090010"
 # getrandom over rand: only consumer needs a 16-byte fill, avoiding rand's dependency graph.
 getrandom = "0.4"
 
