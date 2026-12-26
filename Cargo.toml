@@ -106,7 +106,7 @@ accesskit_winit = { version = "0.34", default-features = false, features = [
 # default-features = false avoids dragging in the image crate with TIFF/JPEG decoders for text-only clipboard.
 arboard = { version = "3.6.1", default-features = false }
 # OS-native background blur (felis-client, macOS/Windows only).
-window-vibrancy = "0.8"
+window-vibrancy = "0.9"
 # Pinned to objc2 0.6 to match window-vibrancy 0.7 and avoid duplicate objc2 runtime stacks.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
