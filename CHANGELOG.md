@@ -10,6 +10,14 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
+Keys are encoded as the Kitty keyboard spec specifies, so several combinations send different bytes than before (see
+Keyboard under Fixed), and the main and alternate screens keep separate keyboard flags. Kitty relative image placements
+and the text sizing algorithm's cell splitting arrive, character widths follow Unicode 18, and the library crates gain
+the typed client and render-target API an embedding client builds on. A 0.5 daemon left running keeps the old behavior:
+run `felis daemon upgrade` after installing.
+
 ### Added
 
 - **Library**: `felis-render-wgpu`'s `RendererConfig::font_files_mode = FontFilesMode::BeforeSystem` searches
@@ -771,7 +779,8 @@ commands in place of `felis frontend <name>`.
 
 Initial release.
 
-[unreleased]: https://github.com/felis-terminal/felis/compare/v0.5.1...HEAD
+[unreleased]: https://github.com/felis-terminal/felis/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/felis-terminal/felis/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/felis-terminal/felis/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/felis-terminal/felis/compare/v0.3.1...v0.4.1
 [0.3.1]: https://github.com/felis-terminal/felis/compare/v0.3.0...v0.3.1
