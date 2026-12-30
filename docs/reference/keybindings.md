@@ -241,7 +241,7 @@ text never crosses the wire, so the daemon's cursor stays put while a candidate 
 Mouse behavior specifications:
 
 - **Selection lifetime**: Selections are cleared upon plain click, or when the underlying cells are replaced (e.g.
-  scrolling into scrollback or switching between primary and alternate screens).
+  scrolling into scrollback, switching between primary and alternate screens, or switching sessions).
 - **PRIMARY selection**: Completing a selection auto-copies to PRIMARY on Linux (the X11 `PRIMARY` selection, or
   `zwp_primary_selection_v1` on Wayland); a failed write is logged and never interrupts the gesture. On macOS, PRIMARY
   is unsupported and `Shift+Insert` falls back to the system clipboard. A `paste` binding with `from = "system"` reads

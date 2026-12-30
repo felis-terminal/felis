@@ -967,7 +967,9 @@ carries none. What rides between the markers depends on `Hello.mode` ("Connectio
 
 - A `Window` receives the whole session, ordered for first-byte latency: the `Hyperlink` / `Cluster` entries the visible
   rows reference, then those rows and `CursorState`, then title, cwd, theme, palette overrides and Kitty keyboard flags,
-  then images (`Image::Header` → `Chunk`s → `Complete`), then placements, then `RehydrateEnd`. The registry entries no
+  then images (`Image::Header` → `Chunk`s → `Complete`), then placements, then `RehydrateEnd`. A title, cwd, pointer
+  shape or color override the burst does not name is one the session does not have, so a client that held one from
+  another session drops it. `SessionInfo` in the attach reply already names the title and cwd. The registry entries no
   visible row names are not in the burst; they stream afterwards ("Registry delivery" below).
 - An `Ops` attach receives `KittyKbdFlags` and `ModeFlags` and nothing else: it reads the session through the `Region` /
   `Search` reply it asks for. A driver encodes its keys and mouse events against the two mode messages, and live

@@ -13,7 +13,7 @@ use felis_protocol::{
     kitty_keyboard::KittyKbdFlags,
     messages::{
         ClipboardWrite, CursorStyle, GridDims, GridMsg, MAX_GRID_COLS, MAX_GRID_ROWS,
-        ModifyOtherKeys, MouseProtocol, ViewportAnchor,
+        ModifyOtherKeys, MouseProtocol, SessionInfo, ViewportAnchor,
     },
 };
 use thiserror::Error;
@@ -68,6 +68,10 @@ pub struct ShadowScreen {
     screen: ScreenBuffer,
     title: Option<String>,
     title_dirty: bool,
+    /// The title a rehydrate burst named, which replaces `title` only at
+    /// its end: a window may read `title` between two bursts, when the
+    /// first broke off.
+    burst_title: Option<String>,
     cwd: Option<String>,
     pointer_shape: Option<String>,
     /// The shadow fills its style and sizing registries the way the
@@ -117,6 +121,7 @@ impl ShadowScreen {
             screen: ScreenBuffer::with_scrollback(rows, cols, SHADOW_SCROLLBACK_ROWS),
             title: None,
             title_dirty: false,
+            burst_title: None,
             cwd: None,
             pointer_shape: None,
             table_gc: TableGc::new(),
@@ -241,13 +246,18 @@ impl ShadowScreen {
         self.title.as_deref()
     }
 
-    pub fn take_title_dirty(&mut self) -> Option<String> {
-        if self.title_dirty {
-            self.title_dirty = false;
-            self.title.clone()
-        } else {
-            None
+    fn set_title(&mut self, title: Option<String>) {
+        if self.title != title {
+            self.title = title;
+            self.title_dirty = true;
         }
+    }
+
+    /// Whether [`Self::title`] changed since the last call, to `None`
+    /// included.
+    #[must_use]
+    pub const fn take_title_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.title_dirty, false)
     }
 
     #[must_use]
@@ -282,15 +292,14 @@ impl ShadowScreen {
         self.rehydrating
     }
 
+    /// Takes over the session an attach landed on, ahead of its burst.
+    ///
     /// The grid itself is left alone: a session switch keeps the
-    /// outgoing session's cells on screen until the burst lands.
-    pub const fn announce_dims(&mut self, rows: u16, cols: u16) {
-        self.announced = GridDims {
-            rows,
-            cols,
-            pixel_w: 0,
-            pixel_h: 0,
-        };
+    /// outgoing session's cells on screen until the burst lands. The cwd
+    /// is not, since a command started meanwhile belongs to this session.
+    pub fn announce(&mut self, attached: &SessionInfo) {
+        self.announced = attached.dims;
+        self.cwd.clone_from(&attached.cwd);
     }
 
     pub fn local_resize(&mut self, rows: u16, cols: u16) {
@@ -326,10 +335,16 @@ impl ShadowScreen {
                     SHADOW_SCROLLBACK_ROWS,
                 );
                 self.place_cursor();
+                // The burst names these only where the session has them.
+                self.burst_title = None;
+                self.pointer_shape = None;
                 self.rehydrating = true;
             }
             GridMsg::RehydrateEnd => {
-                self.rehydrating = false;
+                if std::mem::replace(&mut self.rehydrating, false) {
+                    let title = self.burst_title.take();
+                    self.set_title(title);
+                }
             }
             GridMsg::RowDelta { rows } => {
                 for (row, packed_cells) in rows {
@@ -346,9 +361,10 @@ impl ShadowScreen {
                 self.set_cursor(*row, *col, *visible, *style, *blink)?;
             }
             GridMsg::Title { value } => {
-                if self.title.as_deref() != Some(value.as_str()) {
-                    self.title = Some(value.clone());
-                    self.title_dirty = true;
+                if self.rehydrating {
+                    self.burst_title = Some(value.clone());
+                } else {
+                    self.set_title(Some(value.clone()));
                 }
             }
             GridMsg::Cwd { value } => {
@@ -882,12 +898,19 @@ mod tests {
         assert!(!shadow.is_rehydrating());
     }
 
-    /// Pins: `announce_dims` and a mid-stream `GridMsg::Size` both set
+    /// Pins: `announce` and a mid-stream `GridMsg::Size` both set
     /// the dims the next rehydrate blanks at.
     #[test]
     fn rehydrate_follows_the_latest_announcement() {
         let mut shadow = ShadowScreen::new(2, 4);
-        shadow.announce_dims(10, 20);
+        let mut attached = crate::test_support::session_info(1);
+        attached.dims = GridDims {
+            rows: 10,
+            cols: 20,
+            pixel_w: 0,
+            pixel_h: 0,
+        };
+        shadow.announce(&attached);
         shadow.apply(&GridMsg::RehydrateBegin).unwrap();
         assert_eq!((shadow.screen().rows(), shadow.screen().cols()), (10, 20));
         shadow
@@ -1083,19 +1106,83 @@ mod tests {
             })
             .unwrap();
         assert_eq!(shadow.title(), Some("first"));
-        assert_eq!(shadow.take_title_dirty().as_deref(), Some("first"));
+        assert!(shadow.take_title_dirty());
         shadow
             .apply(&GridMsg::Title {
                 value: "first".into(),
             })
             .unwrap();
-        assert!(shadow.take_title_dirty().is_none());
+        assert!(!shadow.take_title_dirty());
         shadow
             .apply(&GridMsg::Title {
                 value: "second".into(),
             })
             .unwrap();
-        assert_eq!(shadow.take_title_dirty().as_deref(), Some("second"));
+        assert_eq!(shadow.title(), Some("second"));
+        assert!(shadow.take_title_dirty());
+    }
+
+    fn rehydrate(shadow: &mut ShadowScreen, session: &[GridMsg]) {
+        shadow.apply(&GridMsg::RehydrateBegin).unwrap();
+        for msg in session {
+            shadow.apply(msg).unwrap();
+        }
+        shadow.apply(&GridMsg::RehydrateEnd).unwrap();
+    }
+
+    fn titled(value: &str) -> GridMsg {
+        GridMsg::Title {
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_title_or_pointer_shape_shows_neither_of_the_last_ones() {
+        let mut shadow = ShadowScreen::new(1, 4);
+        rehydrate(
+            &mut shadow,
+            &[
+                titled("vim"),
+                GridMsg::PointerShape {
+                    name: Some("text".into()),
+                },
+            ],
+        );
+        assert!(shadow.take_title_dirty());
+
+        rehydrate(&mut shadow, &[]);
+        assert_eq!(shadow.title(), None);
+        assert_eq!(shadow.pointer_shape(), None);
+        assert!(shadow.take_title_dirty(), "the window drops the old title");
+    }
+
+    #[test]
+    fn an_attach_brings_its_cwd_before_the_burst() {
+        let mut shadow = ShadowScreen::new(1, 4);
+        let mut attached = crate::test_support::session_info(1);
+        for cwd in [Some("file:///old"), Some("file:///new"), None] {
+            attached.cwd = cwd.map(str::to_owned);
+            shadow.announce(&attached);
+            assert_eq!(shadow.cwd(), cwd);
+        }
+    }
+
+    #[test]
+    fn a_rehydrate_reports_the_title_only_when_it_changed() {
+        let mut shadow = ShadowScreen::new(1, 4);
+        rehydrate(&mut shadow, &[titled("a")]);
+        assert!(shadow.take_title_dirty());
+        rehydrate(&mut shadow, &[titled("a")]);
+        assert!(!shadow.take_title_dirty(), "reconnected to the same one");
+
+        // The connection dropped mid-burst, and the next one starts over.
+        shadow.apply(&GridMsg::RehydrateBegin).unwrap();
+        assert_eq!(shadow.title(), Some("a"), "what the offline window shows");
+        rehydrate(&mut shadow, &[titled("a")]);
+        assert!(!shadow.take_title_dirty());
+        shadow.apply(&GridMsg::RehydrateBegin).unwrap();
+        rehydrate(&mut shadow, &[titled("b")]);
+        assert!(shadow.take_title_dirty());
     }
 
     /// One known cell and a drained title, so a no-op arm that blanks
@@ -1129,7 +1216,7 @@ mod tests {
                 value: "before".into(),
             })
             .unwrap();
-        drop(shadow.take_title_dirty());
+        assert!(shadow.take_title_dirty());
         shadow
     }
 
@@ -1141,7 +1228,7 @@ mod tests {
             "cell content untouched",
         );
         assert!(
-            shadow.take_title_dirty().is_none(),
+            !shadow.take_title_dirty(),
             "title-dirty stayed clean — the no-op arm did not flip it",
         );
     }

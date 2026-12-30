@@ -1239,8 +1239,7 @@ impl App {
         // The rehydrate burst carries no dimensions of its own; without
         // this it would blank at the outgoing session's size and every row
         // would land short. Only the announcement moves here.
-        self.shadow
-            .announce_dims(attached_dims.rows, attached_dims.cols);
+        self.shadow.announce(attach);
         // The reader starts pumping the rehydrate burst (already buffered
         // in the OS socket) as soon as `Pumps::spawn` runs.
         self.outgoing = Some(outbox);
