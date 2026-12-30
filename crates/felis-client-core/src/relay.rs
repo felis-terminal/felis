@@ -32,7 +32,8 @@ use crate::connector::{
 use crate::json::{
     AttachTarget, CaptureRowJson, CorrelationId, DtoError, ErrorKind, ErrorObject, GridJson,
     ImageJson, InputJson, Item, ObserverKindJson, OpResult, Open, Request, SendStepJson,
-    ServerMessage, SessionId, SessionRef, SessionRow, TagResult, observer_kinds, session_id_hex,
+    ServerMessage, SessionId, SessionRef, SessionRow, TagResult, ThemeJson, observer_kinds,
+    session_id_hex,
 };
 use crate::spawn::{DaemonCommand, SpawnConnectError, connect_or_spawn_daemon};
 
@@ -71,6 +72,25 @@ pub struct Theme {
     pub palette: BTreeMap<u8, (u8, u8, u8)>,
 }
 
+impl TryFrom<ThemeJson> for Theme {
+    type Error = DtoError;
+
+    fn try_from(theme: ThemeJson) -> Result<Self, DtoError> {
+        let mut palette = BTreeMap::new();
+        for slot in theme.palette {
+            if palette.insert(slot.index, slot.rgb.into()).is_some() {
+                return Err(DtoError::field("palette", "names an index twice"));
+            }
+        }
+        Ok(Self {
+            fg: theme.fg.map(Into::into),
+            bg: theme.bg.map(Into::into),
+            cursor: theme.cursor.map(Into::into),
+            palette,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
     pub carrier: Carrier,
@@ -79,6 +99,7 @@ pub struct RelayConfig {
     /// What [`Relay::connect`] starts when a local carrier's socket is
     /// cold; `None` only dials.
     pub local_spawn: Option<DaemonCommand>,
+    /// What an attach that brings no `theme` of its own reports.
     pub theme: Theme,
 }
 
@@ -231,7 +252,7 @@ impl Relay {
     pub async fn open(&self, open: Open) -> Result<RelayStream, ErrorObject> {
         let ops = &self.host.ops;
         match open {
-            Open::Attach { target } => self.open_attach(target).await,
+            Open::Attach { target, theme } => self.open_attach(target, theme).await,
             Open::Wait { session, steps } => self.open_wait(session, steps).await,
             Open::Search {
                 session,
@@ -294,7 +315,14 @@ impl Relay {
         SessionRow::from_info(info, short_id)
     }
 
-    async fn open_attach(&self, target: AttachTarget) -> Result<RelayStream, ErrorObject> {
+    async fn open_attach(
+        &self,
+        target: AttachTarget,
+        theme: Option<ThemeJson>,
+    ) -> Result<RelayStream, ErrorObject> {
+        let theme = theme
+            .map_or_else(|| Ok(self.host.config.theme.clone()), Theme::try_from)
+            .map_err(|err| invalid(&err))?;
         let offer = Offer::window_over(&self.host.config.carrier);
         let mut conn = self.dial(offer).await?;
         let info = match target {
@@ -305,7 +333,6 @@ impl Relay {
         // Nothing past the ack awaits before the stream is handed out:
         // a create canceled there would leave a session whose id its
         // caller never learns, past the point the daemon rolls back.
-        let theme = self.host.config.theme.clone();
         let theme = SessionToDaemonMsg::ConfigureTheme {
             fg: theme.fg,
             bg: theme.bg,
@@ -324,9 +351,14 @@ impl Relay {
         });
         let relay = self.clone();
         let row = async move { relay.row(&info).await };
-        stream
-            .tasks
-            .spawn(run_attach(conn, theme, row, input, items_tx));
+        stream.tasks.spawn(run_attach(
+            conn,
+            theme,
+            row,
+            offer.pull_paced,
+            input,
+            items_tx,
+        ));
         Ok(stream)
     }
 
@@ -354,8 +386,7 @@ impl Relay {
         session: Option<SessionId>,
         kinds: Option<&[ObserverKindJson]>,
     ) -> Result<RelayStream, ErrorObject> {
-        let kinds = observer_kinds(kinds)
-            .map_err(|err| ErrorObject::new(ErrorKind::InvalidRequest, err.to_string()))?;
+        let kinds = observer_kinds(kinds).map_err(|err| invalid(&err))?;
         let observer = self
             .dial(Offer::observer())
             .await?
@@ -700,6 +731,7 @@ async fn run_attach<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     conn: Connection<R, W>,
     theme: SessionToDaemonMsg,
     row: impl Future<Output = SessionRow>,
+    paced: bool,
     input: mpsc::Receiver<QueuedInput>,
     items: mpsc::Sender<Out>,
 ) {
@@ -709,6 +741,7 @@ async fn run_attach<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         Ok(()) => Out::Item(Item::Attached {
             minor,
             session: Box::new(row.await),
+            paced: Some(paced),
         }),
         Err(err) => Out::Error(ErrorObject::from(&ConnectError::from(err))),
     };
@@ -894,7 +927,11 @@ fn wire_steps(steps: Vec<SendStepJson>) -> Result<Vec<SendStep>, ErrorObject> {
         .into_iter()
         .map(SendStep::try_from)
         .collect::<Result<_, _>>()
-        .map_err(|err| ErrorObject::new(ErrorKind::InvalidRequest, err.to_string()))
+        .map_err(|err| invalid(&err))
+}
+
+fn invalid(err: &DtoError) -> ErrorObject {
+    ErrorObject::new(ErrorKind::InvalidRequest, err.to_string())
 }
 
 fn internal(err: impl std::fmt::Display) -> ErrorObject {
@@ -1055,6 +1092,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_theme_that_names_a_palette_index_twice_is_refused() {
+        let theme = |indices: &[u8]| {
+            let palette: Vec<_> = indices
+                .iter()
+                .map(|index| {
+                    serde_json::json!({ "index": index, "rgb": { "r": 1, "g": 2, "b": 3 } })
+                })
+                .collect();
+            let json: ThemeJson =
+                serde_json::from_value(serde_json::json!({ "palette": palette })).unwrap();
+            Theme::try_from(json)
+        };
+        assert_eq!(
+            theme(&[0, 255]).unwrap().palette,
+            BTreeMap::from([(0, (1, 2, 3)), (255, (1, 2, 3))])
+        );
+        assert!(theme(&[7, 0, 7]).is_err());
+    }
+
     fn row() -> SessionRow {
         serde_json::from_value(serde_json::json!({
             "id": "0123456789abcdef0123456789abcdef",
@@ -1096,6 +1153,7 @@ mod tests {
             conn,
             theme,
             std::future::ready(row()),
+            true,
             input,
             items_tx,
         )));

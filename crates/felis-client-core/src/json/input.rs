@@ -156,9 +156,36 @@ json_dto! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             anchor: Option<ViewportAnchorJson>,
         },
+        /// Scrolls from wherever the daemon holds the view, so steps
+        /// sent before a reply lands accumulate.
+        #[cfg_attr(feature = "schema", schemars(extend("x-felis-minor" = 2)))]
+        ViewportStep {
+            /// Positive toward history, negative toward the live bottom.
+            rows: i32,
+        },
         JumpPrompt { direction: PromptJumpJson },
         NextGridFrame,
         Key { event: KeyEventJson },
+    }
+}
+
+impl InputJson {
+    /// The minor that defines this input.
+    #[must_use]
+    pub const fn minor(&self) -> u32 {
+        match self {
+            Self::ViewportStep { .. } => 2,
+            Self::KeyBytes { .. }
+            | Self::Paste { .. }
+            | Self::Mouse { .. }
+            | Self::Resize { .. }
+            | Self::FocusChange { .. }
+            | Self::ColorScheme { .. }
+            | Self::Viewport { .. }
+            | Self::JumpPrompt { .. }
+            | Self::NextGridFrame
+            | Self::Key { .. } => 0,
+        }
     }
 }
 
@@ -328,6 +355,7 @@ impl TryFrom<InputMsg> for InputJson {
                 lines_from_bottom,
                 anchor: anchor.map(Into::into),
             },
+            InputMsg::ViewportStep { rows } => Self::ViewportStep { rows },
             InputMsg::JumpPrompt { direction } => Self::JumpPrompt {
                 direction: direction.into(),
             },
@@ -335,8 +363,7 @@ impl TryFrom<InputMsg> for InputJson {
             InputMsg::Key(event) => Self::Key {
                 event: event.into(),
             },
-            // A new variant is a new protocol version.
-            ref outside @ (InputMsg::ViewportStep { .. } | InputMsg::AnnounceOutput { .. }) => {
+            ref outside @ InputMsg::AnnounceOutput { .. } => {
                 return Err(DtoError::Outside(outside.variant()));
             }
         })
@@ -361,6 +388,7 @@ impl TryFrom<InputJson> for InputMsg {
                 lines_from_bottom,
                 anchor: anchor.map(Into::into),
             },
+            InputJson::ViewportStep { rows } => Self::ViewportStep { rows },
             InputJson::JumpPrompt { direction } => Self::JumpPrompt {
                 direction: direction.into(),
             },
@@ -375,11 +403,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_viewport_step_is_refused_as_outside_the_format() {
-        assert!(matches!(
-            InputJson::try_from(InputMsg::ViewportStep { rows: 1 }),
-            Err(DtoError::Outside(_))
-        ));
+    fn a_viewport_step_keeps_its_sign_and_range() {
+        for rows in [i32::MIN, -1, 1, i32::MAX] {
+            let step = InputMsg::ViewportStep { rows };
+            let json = InputJson::try_from(step.clone()).unwrap();
+            assert_eq!(InputMsg::try_from(json).unwrap(), step);
+        }
     }
 
     #[test]

@@ -25,8 +25,8 @@ writer answers with the highest version both share and the lower of the two mino
 nothing more:
 
 ```json
-{ "type": "hello", "versions": [1], "minors": [{ "version": 1, "minor": 1 }] }
-{ "type": "welcome", "version": 1, "minor": 1 }
+{ "type": "hello", "versions": [1], "minors": [{ "version": 1, "minor": 2 }] }
+{ "type": "welcome", "version": 1, "minor": 2 }
 { "type": "refused", "versions": [1], "message": "..." }
 ```
 
@@ -44,13 +44,16 @@ does not name. `json::Ledger`, built from the agreed `welcome`, refuses such a m
 runs every message through it before sending.
 
 **Optional fields.** A field whose absence an older reader handles correctly may be added at any minor and goes to every
-peer. A reader ignores every property the schema does not name, and no object the schema publishes is closed.
+peer. A reader ignores every property the schema does not name, and no object the schema publishes is closed. A minor
+may promise a field the schema leaves optional: every writer that agreed it sends the field, so a reader that accepts no
+lower minor may rely on it.
 
 The schema is one document per version; a subschema a minor added carries `x-felis-minor` with that minor.
 
 | Minor | Adds                                                                                                                              | An older peer                             |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
 | 1     | `notifications.kinds`; the `added`, `exited`, `removed`, `program_status`, `prompt_shown`, `command_finished` and `changed` items | sends no `kinds` and is sent no such item |
+| 2     | the `viewport_step` input; `theme` on the `attach` stream; the promise of `paced` on `attached`                                   | sends neither, and may leave `paced` out  |
 
 The top-level key `host` on `request` and `open` is never named by any version: an embedder that routes one connection
 to several daemons may carry it there, and strips it before the message reaches a relay. The top-level `type` `hosts` is
@@ -106,17 +109,30 @@ order. `args` takes the daemon's spawn arguments, each key optional: `command`, 
 
 | `stream.stream` | Fields                                                    | Items                               | Daemon request               |
 | --------------- | --------------------------------------------------------- | ----------------------------------- | ---------------------------- |
-| `attach`        | `session`, or `create` with spawn `args`                  | `attached`, then `grid` and `image` | `Session::Attach` / `Create` |
+| `attach`        | `session`, or `create` with spawn `args`; `theme`         | `attached`, then `grid` and `image` | `Session::Attach` / `Create` |
 | `wait`          | `session`, `steps` (may be empty)                         | `sent`, then `mark`                 | `Ops::SendAndWait`           |
 | `search`        | `session`, `query`, `regex`, `case_insensitive`, `source` | `match`, newest line first          | `Search::Query`              |
 | `capture`       | `session`, `source`, `ansi`, `max_rows`                   | `row`, oldest first                 | `Region::Rows`               |
 | `notifications` | `session` (optional filter), `kinds`                      | per `kinds`, with `lag`             | `Notify::Subscribe`          |
 
-An `attach` stream's first item is `attached` whichever way it opened, carrying the session row and `minor`, the daemon
-wire minor the stream speaks ([ipc.md](ipc.md) "Versioning"). A `create` the daemon refuses leaves no session behind;
-one that ends `daemon_lost` or is canceled before `attached` may leave one. The client sends input on the stream's id;
-ending the stream detaches. Input has no reply: a writer drops an input it refuses (malformed, past a wire limit, or
-newer than the daemon wire minor), and the stream goes on.
+An `attach` stream's first item is `attached` whichever way it opened, carrying the session row, `minor`, the daemon
+wire minor the stream speaks ([ipc.md](ipc.md) "Versioning"), and `paced`, whether the daemon ships a compose cycle per
+`next_grid_frame` and closes it with `cycle_end` ([ipc.md](ipc.md) "Input (kind = 1)"). Where `paced` is absent, a
+client sends `next_grid_frame` all the same, which the relay drops on an eager stream, and takes the stream for paced
+once a `cycle_end` arrives. A `create` the daemon refuses leaves no session behind; one that ends `daemon_lost` or is
+canceled before `attached` may leave one. The client sends input on the stream's id; ending the stream detaches. Input
+has no reply: a writer drops an input it refuses (malformed, past a wire limit, or newer than the daemon wire minor),
+and the stream goes on.
+
+`attach.theme` is the colors the view paints, with which the session answers `OSC 10/11/12` and `OSC 4` queries: `fg`,
+`bg`, `cursor`, and `palette`, a list of `{"index","rgb"}`, each color a `{"r","g","b"}`. It replaces the embedder's
+theme as a whole, so a color it leaves out is the daemon's default; absent, the embedder's applies. It is never `null`.
+A daemon whose wire minor predates the palette ignores it. A view whose colors change opens the stream again.
+
+`viewport_step` scrolls by `rows` from wherever the daemon holds the view, positive toward history, so steps sent before
+a reply lands accumulate; `viewport` names an absolute offset. A client sends `viewport` where the agreed minor or
+`attached.minor` is below 2: `viewport::scroll_request` picks by the daemon wire minor it is given, so a client that
+agreed a lower minor passes it 0.
 
 A `notifications` stream's `kinds` lists any of `notification`, `lifecycle`, `program_status`, `prompt` and `meta`;
 absent, it is `notification` alone; it is never `null`, and an empty list is `invalid_request`. Each kind's items are
@@ -127,8 +143,8 @@ against a daemon whose wire minor predates it ends the open `unsupported`.
 `grid`, `image` and `input` carry a frame of the matching wire family as a dedicated object tagged by `type`, one per
 variant (`row_delta`, `cursor_state`, `placement`, `key`, `paste`, `resize`, `next_grid_frame` and the rest, as the
 schema lists them). A `row_delta` row carries its cells as attribute runs over a grapheme list, never the packed bytes
-the socket carries ([row-codec.md](row-codec.md)). The `CommandOutput` grid arm and the `ViewportStep` and
-`AnnounceOutput` input arms are outside the protocol and are refused at conversion.
+the socket carries ([row-codec.md](row-codec.md)). The `CommandOutput` grid arm and the `AnnounceOutput` input arm are
+outside the protocol and are refused at conversion.
 
 `search.source` is `scrollback` (the default) or `visible`; `capture.source` is `scrollback`, `visible`,
 `command_output` or `last_command`. A `match` carries `anchor`, the history point its `line_index` and spans count from,
@@ -169,16 +185,16 @@ counting the items already read. A `send` is canceled by dropping its request, w
 - **`attach`.** On a local carrier the connection is pull-paced and the relay forwards the client's `next_grid_frame` as
   `Input::NextGridFrame`; over SSH the daemon pushes eagerly and the relay drops `next_grid_frame` ([ipc.md](ipc.md)
   "Input (kind = 1)"). The rehydrate burst is eager either way. Right after the attach the relay sends
-  `Session::ConfigureTheme` with the embedder's theme, and the stream yields nothing before that frame is written; a
-  theme write that fails ends it `daemon_lost` in place of `attached`, and a session it created stays. Output waits on
-  the consumer: a consumer that stops reading stops the relay's reads, and the daemon evicts a subscriber whose backlog
-  passes its cap ([ipc.md](ipc.md) "Backpressure"). Input does not wait on output, so it reaches the session while
-  output is unread. `AttachInput::send` refuses input past a wire limit or newer than the daemon wire minor before
-  queueing it, so nothing it accepted is dropped, and waits while the input it queued but has not written reaches what a
-  window queues (`CLIENT_OUTGOING_CAP`). Losing the connection ends the stream `daemon_lost` after the items already
-  read off it; an eviction ends it `evicted` and the session's exit `session_ended`. A switch of the window
-  (`Ops::Switch`) ends it `moved`, naming the target session, and a retarget to another daemon ends it `moved` without
-  one; the relay does not follow either, and reopening is the embedder's.
+  `Session::ConfigureTheme` with the opener's `theme`, or the embedder's, and the stream yields nothing before that
+  frame is written; a theme write that fails ends it `daemon_lost` in place of `attached`, and a session it created
+  stays. Output waits on the consumer: a consumer that stops reading stops the relay's reads, and the daemon evicts a
+  subscriber whose backlog passes its cap ([ipc.md](ipc.md) "Backpressure"). Input does not wait on output, so it
+  reaches the session while output is unread. `AttachInput::send` refuses input past a wire limit or newer than the
+  daemon wire minor before queueing it, so nothing it accepted is dropped, and waits while the input it queued but has
+  not written reaches what a window queues (`CLIENT_OUTGOING_CAP`). Losing the connection ends the stream `daemon_lost`
+  after the items already read off it; an eviction ends it `evicted` and the session's exit `session_ended`. A switch of
+  the window (`Ops::Switch`) ends it `moved`, naming the target session, and a retarget to another daemon ends it
+  `moved` without one; the relay does not follow either, and reopening is the embedder's.
 - **`search`, `capture`.** A consumer that falls past the stream's byte budget ends the stream `lagged`
   ([ipc.md](ipc.md) "A shared correlated connection"); the relay sets no item bound.
 - **`notifications`.** An item other than `notification` is a hint to re-read the session row with `list` or `info`, and
@@ -194,6 +210,7 @@ counting the items already read. A `send` is canceled by dropping its request, w
 - Every bitmap is an integer the schema bounds to the bits this build defines, so a reserved bit is refused rather than
   dropped.
 
-What a reader refuses, the schema refuses with it, except two checks that surface only as a refusal at conversion: the
-attribute runs covering exactly the row's graphemes, and a sized cell naming a column the row has. A `u64` bound carries
-`x-bound-exceeds-f64-precision`, because a validator comparing JSON numbers as `f64` enforces that bound rounded.
+What a reader refuses, the schema refuses with it, except three checks that surface only as a refusal at conversion: the
+attribute runs covering exactly the row's graphemes, a sized cell naming a column the row has, and a theme's palette
+naming an index once. A `u64` bound carries `x-bound-exceeds-f64-precision`, because a validator comparing JSON numbers
+as `f64` enforces that bound rounded.

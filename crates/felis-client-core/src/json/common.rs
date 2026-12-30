@@ -155,6 +155,27 @@ json_dto! {
         pub pushed: u64,
         pub generation: u64,
     }
+
+    /// The colors a view paints, which the session answers `OSC
+    /// 10/11/12` and `OSC 4` queries with. A color left out is the
+    /// daemon's default.
+    #[derive(Default)]
+    pub struct ThemeJson {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub fg: Option<RgbJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub bg: Option<RgbJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub cursor: Option<RgbJson>,
+        /// Each index at most once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub palette: Vec<PaletteSlotJson>,
+    }
+
+    pub struct PaletteSlotJson {
+        pub index: u8,
+        pub rgb: RgbJson,
+    }
 }
 
 impl From<ViewportAnchor> for ViewportAnchorJson {

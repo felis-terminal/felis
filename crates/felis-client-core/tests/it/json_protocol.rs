@@ -137,6 +137,30 @@ const fn item(id: u32, item: Item) -> ServerMessage {
     ServerMessage::Item { id, item }
 }
 
+fn open_themed(id: u32) -> ClientMessage {
+    open(
+        id,
+        Open::Attach {
+            target: AttachTarget::Session(SessionId(ID)),
+            theme: Some(
+                serde_json::from_value(json!({
+                    "fg": { "r": 192, "g": 202, "b": 245 },
+                    "bg": { "r": 26, "g": 27, "b": 38 },
+                    "palette": [{ "index": 1, "rgb": { "r": 247, "g": 118, "b": 142 } }],
+                }))
+                .unwrap(),
+            ),
+        },
+    )
+}
+
+fn viewport_step(id: u32) -> ClientMessage {
+    ClientMessage::Input {
+        id,
+        input: InputMsg::ViewportStep { rows: 3 }.try_into().unwrap(),
+    }
+}
+
 /// At least one message of every kind, with the attach items a browser
 /// view mirrors a grid from.
 fn cases() -> Vec<Case> {
@@ -214,6 +238,7 @@ fn cases() -> Vec<Case> {
                 7,
                 Open::Attach {
                     target: AttachTarget::Session(SessionId(ID)),
+                    theme: None,
                 },
             ),
         ),
@@ -223,9 +248,11 @@ fn cases() -> Vec<Case> {
                 8,
                 Open::Attach {
                     target: AttachTarget::Create(SpawnArgsJson::default()),
+                    theme: None,
                 },
             ),
         ),
+        case("open-attach-theme", open_themed(8)),
         case(
             "open-wait",
             open(
@@ -302,6 +329,7 @@ fn cases() -> Vec<Case> {
                 input: InputMsg::Paste(b"hi".to_vec()).try_into().unwrap(),
             },
         ),
+        case("input-viewport-step", viewport_step(7)),
         case("cancel", ClientMessage::Cancel { id: 7 }),
         case(
             "reply-list",
@@ -349,6 +377,7 @@ fn cases() -> Vec<Case> {
                 Item::Attached {
                     minor: 3,
                     session: Box::new(session_row()),
+                    paced: Some(true),
                 },
             ),
         ),
@@ -848,17 +877,72 @@ fn neither_side_admits_what_the_agreed_minor_does_not_define() {
     ledger.server(&added).unwrap();
 }
 
-/// Absent is what minor 0 defines, so a `null` the gate would read as
-/// absent is refused by the reader and the schema alike.
 #[test]
-fn a_null_kinds_is_refused() {
-    let message = json!({
-        "type": "open",
-        "id": 1,
-        "stream": { "stream": "notifications", "kinds": null },
-    });
-    assert!(serde_json::from_value::<ClientMessage>(message.clone()).is_err());
-    assert!(!validates(&message));
+fn a_theme_and_a_viewport_step_need_minor_2() {
+    let above = |id| {
+        Err(FramingError::AboveMinor {
+            id,
+            needs: 2,
+            agreed: 1,
+        })
+    };
+    let attach = open(
+        1,
+        Open::Attach {
+            target: AttachTarget::Session(SessionId(ID)),
+            theme: None,
+        },
+    );
+    let mut ledger = ledger_at(1);
+    assert_eq!(ledger.client(&open_themed(1)), above(1));
+    ledger.client(&attach).unwrap();
+    assert_eq!(ledger.client(&viewport_step(1)), above(1));
+
+    let mut ledger = ledger_at(2);
+    ledger.client(&open_themed(1)).unwrap();
+    ledger.client(&viewport_step(1)).unwrap();
+}
+
+/// `paced` is optional at every minor: an older writer leaves it out,
+/// and an older reader is still sent it.
+#[test]
+fn an_attached_item_reads_with_or_without_paced_at_every_minor() {
+    let mut value = cases()
+        .into_iter()
+        .find(|case| case.name == "item-attached")
+        .unwrap()
+        .value;
+    let paced = |value: &Value| match serde_json::from_value(value.clone()).unwrap() {
+        ServerMessage::Item {
+            item: item @ Item::Attached { paced, .. },
+            ..
+        } => {
+            assert_eq!(item.minor(), 0);
+            paced
+        }
+        other => panic!("not an attached item: {other:?}"),
+    };
+    assert_eq!(paced(&value), Some(true));
+    value["item"].as_object_mut().unwrap().remove("paced");
+    assert_eq!(paced(&value), None);
+    assert!(validates(&value));
+}
+
+/// Absent is what an older minor defines, so a `null` the gate would
+/// read as absent is refused by the reader and the schema alike.
+#[test]
+fn a_null_in_a_gated_field_is_refused() {
+    for stream in [
+        json!({ "stream": "notifications", "kinds": null }),
+        json!({ "stream": "attach", "session": SESSION, "theme": null }),
+    ] {
+        let message = json!({ "type": "open", "id": 1, "stream": stream });
+        assert!(
+            serde_json::from_value::<ClientMessage>(message.clone()).is_err(),
+            "{message}"
+        );
+        assert!(!validates(&message), "{message}");
+    }
 }
 
 #[test]
@@ -1049,6 +1133,7 @@ fn input_rides_an_open_attach_stream_only() {
             2,
             Open::Attach {
                 target: AttachTarget::Session(SessionId(ID)),
+                theme: None,
             },
         ))
         .unwrap();

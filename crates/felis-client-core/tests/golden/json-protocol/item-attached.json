@@ -3,6 +3,7 @@
   "item": {
     "item": "attached",
     "minor": 3,
+    "paced": true,
     "session": {
       "attachments": [],
       "cols": 80,

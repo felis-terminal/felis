@@ -387,13 +387,20 @@ async fn an_attach_reports_the_embedders_theme_and_carries_input() {
                 "read go; stty -echo -icanon min 1; printf '\\033]11;?\\007'; \
                  dd bs=1 count=20 2>/dev/null | tr -d '\\033'; echo; exec sleep 600",
             )),
+            theme: None,
         })
         .await
         .unwrap();
     let first = timeout(PATIENCE, attach.next()).await.unwrap();
-    let StreamMessage::Item(Item::Attached { session: row, .. }) = first else {
+    let StreamMessage::Item(Item::Attached {
+        session: row,
+        paced,
+        ..
+    }) = first
+    else {
         panic!("an attach opened with {first:?}");
     };
+    assert_eq!(paced, Some(true), "a local carrier is pull-paced");
     let session = SessionId(u128::from_str_radix(&row.session.id, 16).unwrap());
     assert_eq!(row.session.attachments.len(), 1);
 
@@ -406,6 +413,68 @@ async fn an_attach_reports_the_embedders_theme_and_carries_input() {
         .await
         .unwrap();
     until_screen_contains(&relay, session, "]11;rgb:1212/3434/5").await;
+}
+
+/// A theme without a background answers the daemon's default, not the
+/// one the embedder configures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_openers_theme_replaces_the_embedders_as_a_whole() {
+    let tmp = private_dir();
+    let relay = relay_on(
+        &daemon(&tmp),
+        Theme {
+            bg: Some((0x12, 0x34, 0x56)),
+            ..Theme::default()
+        },
+    )
+    .await;
+    let attach = relay
+        .open(Open::Attach {
+            target: AttachTarget::Create(sh(
+                "read go; stty -echo -icanon min 1; printf '\\033]4;1;?\\007\\033]11;?\\007'; \
+                 dd bs=1 count=48 2>/dev/null | tr -d '\\033\\007'; echo; exec sleep 600",
+            )),
+            theme: Some(
+                serde_json::from_value(serde_json::json!({
+                    "palette": [{ "index": 1, "rgb": { "r": 0xab, "g": 0xcd, "b": 0xef } }],
+                }))
+                .unwrap(),
+            ),
+        })
+        .await
+        .unwrap();
+    let session = attach.session().unwrap();
+    attach
+        .input()
+        .unwrap()
+        .send(InputJson::KeyBytes {
+            bytes: Base64(b"go\n".to_vec()),
+        })
+        .await
+        .unwrap();
+    until_screen_contains(&relay, session, "]4;1;rgb:abab/cdcd/efef").await;
+    until_screen_contains(&relay, session, "]11;rgb:ffff/ffff/f").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_malformed_theme_is_refused_before_a_session_is_created() {
+    let tmp = private_dir();
+    let relay = relay_on(&daemon(&tmp), Theme::default()).await;
+    let slot = serde_json::json!({ "index": 1, "rgb": { "r": 0, "g": 0, "b": 0 } });
+    let refused = relay
+        .open(Open::Attach {
+            target: AttachTarget::Create(sh("exec sleep 600")),
+            theme: Some(
+                serde_json::from_value(serde_json::json!({ "palette": [slot, slot] })).unwrap(),
+            ),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::InvalidRequest);
+    let OpResult::List { sessions } = relay.request(Request::List).await.unwrap() else {
+        panic!("a list answered something else");
+    };
+    assert!(sessions.is_empty(), "{sessions:?}");
 }
 
 /// The target of the next image header the attach yields.
@@ -432,6 +501,7 @@ async fn a_frame_edit_reaches_a_json_attach_as_the_whole_frame() {
                  AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\\033\\\\'; \
                  read b; printf '\\033_Ga=f,i=1,r=1,x=1,y=1,s=1,v=1,f=32,q=2;/////w==\\033\\\\'; \
                  exec sleep 600")),
+            theme: None,
         })
         .await
         .unwrap();
@@ -472,6 +542,7 @@ async fn an_unread_attach_holds_back_neither_point_ops_nor_its_own_drop() {
     let mut attach = relay
         .open(Open::Attach {
             target: AttachTarget::Session(flood),
+            theme: None,
         })
         .await
         .unwrap();
@@ -526,6 +597,7 @@ async fn a_switch_of_the_window_ends_the_attach_naming_the_target() {
     let mut attach = relay
         .open(Open::Attach {
             target: AttachTarget::Session(from),
+            theme: None,
         })
         .await
         .unwrap();
@@ -698,6 +770,7 @@ async fn an_attach_create_streams_while_the_shared_connection_hangs() {
         PATIENCE,
         relay.open(Open::Attach {
             target: AttachTarget::Create(sh("printf 'while-frozen\\n'; exec sleep 600")),
+            theme: None,
         }),
     )
     .await
@@ -747,6 +820,7 @@ async fn a_lost_daemon_ends_an_attach_after_what_it_already_sent() {
     let mut attach = relay
         .open(Open::Attach {
             target: AttachTarget::Session(session),
+            theme: None,
         })
         .await
         .unwrap();
