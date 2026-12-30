@@ -45,6 +45,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 - **SSH**: a remote connection that `ssh` could not make names `ssh`'s exit status and the likely cause, a failed login
   or a host without `felis-daemon`, instead of only `early eof`.
+- **Library**: `felis-client-core`'s `Relay::open` returns a `notifications` stream only once the daemon has subscribed
+  it, so an event caused right after the open is no longer lost. A `session` filter that matches nothing fails the open
+  `no_match` instead of ending the stream `invalid_request`.
 - **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
   and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
 - **Keyboard**: on Windows, a key whose text is an emoji or another character outside the BMP reaches the program

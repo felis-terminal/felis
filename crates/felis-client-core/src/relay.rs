@@ -12,9 +12,9 @@ use felis_protocol::MessageKind;
 use felis_protocol::frame::FrameError;
 use felis_protocol::frame::HEADER_LEN;
 use felis_protocol::messages::{
-    ConnToClientMsg, GridMsg, ImageMsg, InfoOutcome, InputMsg, NotifyToClientMsg, OpsToClientMsg,
-    PushMsg, RefusalReason, RegionToClientMsg, SearchOptions, SearchToClientMsg, SendStep,
-    SessionInfo, SessionToDaemonMsg, StreamId, Subject,
+    ConnToClientMsg, GridMsg, ImageMsg, InfoOutcome, InputMsg, NotifyToClientMsg, ObserverKind,
+    OpsToClientMsg, PushMsg, RefusalReason, RegionToClientMsg, SearchOptions, SearchToClientMsg,
+    SendStep, SessionInfo, SessionToDaemonMsg, StreamId, Subject,
 };
 use felis_transport::{
     CheckedFrame, ClientDriver, Delivery, FrameReader, FrameWriter, Incoming, OwnedFrame,
@@ -244,8 +244,8 @@ impl Relay {
         })
     }
 
-    /// Opens one stream. An `attach` returns as soon as the daemon
-    /// acknowledged it, with [`RelayStream::session`] set.
+    /// Opens one stream: an `attach` once the daemon acknowledged it,
+    /// naming [`RelayStream::session`], a `notifications` once subscribed.
     ///
     /// # Errors
     /// The `error` that ends the stream before any item.
@@ -392,15 +392,40 @@ impl Relay {
             .await?
             .into_correlated(DEFAULT_STREAM_BUFFER)
             .map_err(|e| ErrorObject::from(&e))?;
-        let items = observer
-            .subscribe_observer(session.map(|id| session_id_hex(id.0)), kinds)
-            .await
-            .map_err(|e| ErrorObject::from(&e))?;
-        let queue = Arc::new(Lossy::new(DEFAULT_STREAM_BUFFER));
-        let mut stream = RelayStream::new(Source::Lossy(Arc::clone(&queue)));
-        stream.tasks.spawn(forward_notifications(items, queue));
-        Ok(stream)
+        subscribe(&observer, session, kinds).await
     }
+}
+
+/// Waits for the daemon's `Subscribed`: a request the caller sends next
+/// rides another connection, so it could otherwise run before the
+/// subscription exists, and its events would be lost.
+async fn subscribe(
+    observer: &CorrelatedHandle,
+    session: Option<SessionId>,
+    kinds: Vec<ObserverKind>,
+) -> Result<RelayStream, ErrorObject> {
+    let mut items = observer
+        .subscribe_observer(session.map(|id| session_id_hex(id.0)), kinds)
+        .await
+        .map_err(|e| ErrorObject::from(&e))?;
+    match items.next().await {
+        StreamEvent::Item(NotifyToClientMsg::Subscribed { filter }) => {
+            filter.map(SessionId::try_from).transpose()?;
+        }
+        StreamEvent::Item(other) => {
+            return Err(internal(format_args!("{other:?} before `Subscribed`")));
+        }
+        StreamEvent::End(end) => {
+            return Err(match stream_end(end, None) {
+                Out::Error(err) => err,
+                other => internal(format_args!("{other:?} before `Subscribed`")),
+            });
+        }
+    }
+    let queue = Arc::new(Lossy::new(DEFAULT_STREAM_BUFFER));
+    let mut stream = RelayStream::new(Source::Lossy(Arc::clone(&queue)));
+    stream.tasks.spawn(forward_notifications(items, queue));
+    Ok(stream)
 }
 
 /// What a stream yields: items, lag reports, then its one terminal,
@@ -1024,6 +1049,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use felis_protocol::ConnectionMode;
+    use felis_protocol::messages::{Correlation, ResolvedId};
     use felis_protocol::preface::PROTOCOL_MINOR;
     use tokio::io::{DuplexStream, duplex};
 
@@ -1203,6 +1229,91 @@ mod tests {
         };
         assert_eq!(err.kind, ErrorKind::DaemonLost);
         assert!(items.recv().await.is_none(), "the stream went on");
+    }
+
+    /// A `subscribe` whose opener the daemon side has read, and the
+    /// daemon side's writer.
+    async fn subscribing() -> (
+        tokio::task::JoinHandle<Result<RelayStream, ErrorObject>>,
+        FrameWriter<DuplexStream>,
+    ) {
+        let (to_relay, from_daemon) = duplex(4096);
+        let (to_daemon, from_relay) = duplex(4096);
+        let observer = Connection::from_halves(
+            FrameReader::new(from_daemon),
+            FrameWriter::new(to_daemon, PROTOCOL_MINOR),
+            ConnectionMode::Observer,
+        )
+        .into_correlated(DEFAULT_STREAM_BUFFER)
+        .unwrap();
+        let opening = tokio::spawn(async move { subscribe(&observer, None, Vec::new()).await });
+        let mut from_relay = FrameReader::new(from_relay);
+        let opener = from_relay.next_frame().await.unwrap().unwrap();
+        assert_eq!(opener.kind, MessageKind::Notify.as_u16());
+        // Kept open: a closed read half would end the relay's writes.
+        drop(tokio::spawn(async move { from_relay.next_frame().await }));
+        (opening, FrameWriter::new(to_relay, PROTOCOL_MINOR))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_notifications_open_returns_only_once_the_daemon_subscribed_it() {
+        let (mut opening, mut daemon) = subscribing().await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut opening)
+                .await
+                .is_err(),
+            "the open returned before the daemon subscribed it"
+        );
+        daemon
+            .send_correlated(
+                &NotifyToClientMsg::Subscribed { filter: None },
+                Correlation::stream(StreamId::new(1).unwrap()),
+            )
+            .await
+            .unwrap();
+        opening.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_filter_that_names_no_one_session_fails_the_open() {
+        for (filter, kind) in [
+            (ResolvedId::NoMatch, ErrorKind::NoMatch),
+            (ResolvedId::Ambiguous { matches: 2 }, ErrorKind::Ambiguous),
+        ] {
+            let (opening, mut daemon) = subscribing().await;
+            daemon
+                .send_correlated(
+                    &NotifyToClientMsg::Subscribed {
+                        filter: Some(filter),
+                    },
+                    Correlation::stream(StreamId::new(1).unwrap()),
+                )
+                .await
+                .unwrap();
+
+            let Err(err) = opening.await.unwrap() else {
+                panic!("a filter resolved to {filter:?} opened");
+            };
+            assert_eq!(err.kind, kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_subscription_fails_the_open_with_the_refusals_kind() {
+        let (opening, mut daemon) = subscribing().await;
+        daemon
+            .send(&ConnToClientMsg::Refused {
+                reason: RefusalReason::AtCapacity,
+                detail: "full".to_owned(),
+            })
+            .await
+            .unwrap();
+
+        let Err(err) = opening.await.unwrap() else {
+            panic!("a refused subscription opened");
+        };
+        assert_eq!(err.kind, ErrorKind::AtCapacity);
     }
 
     #[tokio::test]
