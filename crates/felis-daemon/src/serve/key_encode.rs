@@ -258,23 +258,37 @@ fn encode_win32_input(
     is_press: bool,
 ) -> Option<Vec<u8>> {
     let vk = win32_virtual_key(key);
-    let uc = win32_unicode_char(key, text);
+    let cs = win32_control_key_state(mods);
+    let several_units = text.filter(|text| text.encode_utf16().nth(1).is_some());
+    if let Some(text) = several_units
+        && is_press
+    {
+        // No key-ups: some readers then drop or double a surrogate pair
+        // (docs/explanation/input.md "Windows win32-input-mode").
+        let mut out = Vec::new();
+        let mut units = text.encode_utf16().peekable();
+        while let Some(uc) = units.next() {
+            // The release carries the key's `Vk`, so one press must too.
+            let vk = if units.peek().is_none() { vk } else { 0 };
+            push_win32_record(&mut out, vk, uc, true, cs);
+        }
+        return Some(out);
+    }
+    let uc = text
+        .filter(|_| several_units.is_none())
+        .and_then(|text| text.encode_utf16().next())
+        .unwrap_or_else(|| win32_control_char(key));
     if vk == 0 && uc == 0 {
         return None;
     }
-    let cs = win32_control_key_state(mods);
-    let kd = u8::from(is_press);
     let mut out = Vec::with_capacity(24);
-    out.extend_from_slice(b"\x1b[");
-    out.extend_from_slice(vk.to_string().as_bytes());
-    out.extend_from_slice(b";0;");
-    out.extend_from_slice(uc.to_string().as_bytes());
-    out.push(b';');
-    out.extend_from_slice(kd.to_string().as_bytes());
-    out.push(b';');
-    out.extend_from_slice(cs.to_string().as_bytes());
-    out.extend_from_slice(b";1_");
+    push_win32_record(&mut out, vk, uc, is_press, cs);
     Some(out)
+}
+
+fn push_win32_record(out: &mut Vec<u8>, vk: u16, uc: u16, is_press: bool, cs: u32) {
+    let kd = u8::from(is_press);
+    out.extend_from_slice(format!("\x1b[{vk};0;{uc};{kd};{cs};1_").as_bytes());
 }
 
 /// `VK_A`..`VK_Z` / `VK_0`..`VK_9` equal the uppercase ASCII byte.
@@ -317,13 +331,8 @@ fn win32_virtual_key(key: &Key) -> u16 {
     }
 }
 
-/// The `Uc` field. A non-BMP grapheme contributes only its high
-/// surrogate.
-fn win32_unicode_char(key: &Key, text: Option<&str>) -> u16 {
-    if let Some(c) = text.and_then(|s| s.chars().next()) {
-        let mut buf = [0u16; 2];
-        return c.encode_utf16(&mut buf)[0];
-    }
+/// The `Uc` field of a key without text.
+const fn win32_control_char(key: &Key) -> u16 {
     match key {
         Key::Named(NamedKey::Enter) => 0x0D,
         Key::Named(NamedKey::Tab) => 0x09,

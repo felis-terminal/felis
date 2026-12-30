@@ -47,6 +47,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   or a host without `felis-daemon`, instead of only `early eof`.
 - **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
   and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
+- **Keyboard**: on Windows, a key whose text is an emoji or another character outside the BMP reaches the program
+  instead of being lost, and a key that produces several characters, such as a dead key that did not compose, sends all
+  of them.
 - **Sessions**: switching to a session that never set a title, a working directory or a pointer shape no longer keeps
   the last session's, which also named the directory a `run` or `pipe` command started in.
 - **Selection**: switching sessions drops the selection instead of leaving it over the new session's text.

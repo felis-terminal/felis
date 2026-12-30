@@ -2431,6 +2431,95 @@ fn win32_input_arrow_reports_vk_with_no_char() {
 }
 
 #[test]
+fn win32_input_sends_each_unit_of_a_surrogate_pair_as_a_key_down() {
+    for (mods, expected) in [
+        (
+            Modifiers::empty(),
+            "\x1b[0;0;55357;1;0;1_\x1b[0;0;56832;1;0;1_",
+        ),
+        (
+            Modifiers::SHIFT,
+            "\x1b[0;0;55357;1;16;1_\x1b[0;0;56832;1;16;1_",
+        ),
+    ] {
+        assert_eq!(
+            win32(&lit("😀"), Some("😀"), mods, true),
+            Some(expected.as_bytes().to_vec()),
+            "{mods:?}",
+        );
+    }
+}
+
+#[test]
+fn win32_input_release_of_a_surrogate_pair_emits_nothing() {
+    for text in [Some("😀"), None] {
+        assert_eq!(
+            win32(&lit("😀"), text, Modifiers::empty(), false),
+            None,
+            "{text:?}",
+        );
+    }
+}
+
+#[test]
+fn win32_input_sends_every_character_and_pairs_the_last_with_the_release() {
+    assert_eq!(
+        win32(&lit("x"), Some("^x"), Modifiers::empty(), true).as_deref(),
+        Some(&b"\x1b[0;0;94;1;0;1_\x1b[88;0;120;1;0;1_"[..]),
+    );
+    for text in [Some("^x"), None] {
+        assert_eq!(
+            win32(&lit("x"), text, Modifiers::empty(), false).as_deref(),
+            Some(&b"\x1b[88;0;0;0;0;1_"[..]),
+            "{text:?}",
+        );
+    }
+}
+
+#[test]
+fn win32_input_named_key_ends_its_text_with_its_own_record() {
+    let enter = Key::Named(NamedKey::Enter);
+    assert_eq!(
+        win32(&enter, Some("^\r"), Modifiers::empty(), true).as_deref(),
+        Some(&b"\x1b[0;0;94;1;0;1_\x1b[13;0;13;1;0;1_"[..]),
+    );
+    assert_eq!(
+        win32(&enter, Some("^\r"), Modifiers::empty(), false).as_deref(),
+        Some(&b"\x1b[13;0;13;0;0;1_"[..]),
+    );
+}
+
+#[test]
+fn win32_input_single_unit_text_reports_both_edges() {
+    for (is_press, expected) in [
+        (true, "\x1b[0;0;12354;1;0;1_"),
+        (false, "\x1b[0;0;12354;0;0;1_"),
+    ] {
+        assert_eq!(
+            win32(&lit("あ"), Some("あ"), Modifiers::empty(), is_press),
+            Some(expected.as_bytes().to_vec()),
+            "press: {is_press}",
+        );
+    }
+}
+
+/// F24 has a three-digit `Vk`, and DEL is the widest ASCII `Uc`.
+#[test]
+fn win32_input_longest_text_fills_the_reserved_report_size() {
+    let text = "\x7f".repeat(felis_protocol::limits::MAX_KEY_TEXT_BYTES);
+    let out = win32(
+        &Key::Named(NamedKey::F(FKey::lit(24))),
+        Some(&text),
+        Modifiers::all(),
+        true,
+    );
+    assert_eq!(
+        out.map(|bytes| bytes.len()),
+        Some(felis_protocol::limits::MAX_KEY_REPORT_BYTES),
+    );
+}
+
+#[test]
 fn win32_input_bare_modifier_emits_nothing() {
     assert_eq!(win32(&Key::Other, None, Modifiers::SHIFT, true), None);
 }

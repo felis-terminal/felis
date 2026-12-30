@@ -95,6 +95,12 @@ abstraction falls under. The encoder stays platform-free (not `cfg(windows)`) on
 SSH stdio from a Linux or macOS client encodes win32-input records for a key that client captured, so the logical-key →
 Windows-`VK` mapping is shared data, activated only by the runtime flag that no non-ConPTY producer ever sets.
 
+Text of several UTF-16 units, such as an emoji, goes out as key-down records without their key-ups, because console
+programs pair surrogate halves differently. crossterm 0.28 joins two consecutive halves without checking whether they
+are presses, so down and up per half loses the character and both downs followed by both ups reads it twice. Two downs
+read once there, and also in a program that ignores key-ups. Sending the text as UTF-8 instead leaves the choice to
+ConPTY, whose embedded host synthesizes down and up per half.
+
 Two fidelity shortcuts are deliberate. The scan code is sent as `0`: felis encodes from the _logical_ key, and a layout
 scan code cannot be derived without the physical key position; ConPTY and PSReadLine key off `Vk` + `Uc`, so `0` costs
 nothing for the target workflow. And the `ENHANCED_KEY` control-state bit is never set.
