@@ -42,6 +42,7 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
 - **Sessions**: switching to a session that never set a title, a working directory or a pointer shape no longer keeps
   the last session's, which also named the directory a `run` or `pipe` command started in.
+- **Selection**: switching sessions drops the selection instead of leaving it over the new session's text.
 - **Search**: text committed by an input method goes into the query of an open scrollback search instead of to the
   shell, so a search for Japanese or other composed text works; while a confirmation bar is open it answers the
   question, as a key does.

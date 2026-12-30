@@ -547,8 +547,8 @@ const fn forwarded_press_dismisses_selection(button: MouseButton) -> bool {
     matches!(button, MouseButton::Left | MouseButton::Right)
 }
 
-/// True if scrollback entered under the highlight or the `?1049` alt-screen
-/// swapped. `alt_screen_before`/`alt_screen_now` bracket `Shadow::apply`
+/// True if a rehydrate replaced every row, scrollback entered under the
+/// highlight, or the `?1049` alt-screen swapped. `alt_screen_before`/`alt_screen_now` bracket `Shadow::apply`
 /// because `ModeFlags` resends unchanged alt-screen bits on unrelated mode
 /// updates; only an actual transition indicates a screen swap.
 fn grid_change_invalidates_selection(
@@ -557,7 +557,9 @@ fn grid_change_invalidates_selection(
     alt_screen_now: bool,
     viewport_before: (u32, Option<ViewportAnchor>),
 ) -> bool {
-    alt_screen_before != alt_screen_now || viewport_message_enters_scrollback(msg, viewport_before)
+    matches!(msg, GridMsg::RehydrateBegin)
+        || alt_screen_before != alt_screen_now
+        || viewport_message_enters_scrollback(msg, viewport_before)
 }
 
 /// The selection holds visible-row coordinates, so a view that moves

@@ -249,6 +249,16 @@ fn a_screen_swap_drops_the_selection_once() {
     assert!(!pointer.on_grid(&swap, ScreenView::of(&before), &after));
 }
 
+#[test]
+fn a_rehydrate_drops_the_selection_even_onto_a_like_screen() {
+    let shadow = screen(false, MouseProtocol::Off);
+    let mut pointer = pointer_at(at(0, 0));
+    drop(pointer.pressed(MouseButton::Right, Instant::now(), plain(&shadow)));
+    drop(pointer.released(MouseButton::Right, plain(&shadow)));
+    assert!(pointer.on_grid(&GridMsg::RehydrateBegin, ScreenView::of(&shadow), &shadow));
+    assert_eq!(pointer.selection(), None);
+}
+
 mod click_streak {
     use super::*;
 

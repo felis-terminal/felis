@@ -503,9 +503,9 @@ Middle-press is excluded: its meaning is "paste PRIMARY", which xterm defines as
 ### A selection lives only as long as the rows under it
 
 The selection model stores _visible-row_ coordinates, not a handle on the characters, so the highlight survives only as
-long as the rows under it do. Two events replace them wholesale and drop the selection: the composed view scrolling off
-the live bottom into scrollback, and the `?1049` alternate-screen swap in either direction (a TUI taking the screen, or
-exiting back to the shell).
+long as the rows under it do. Three events replace them wholesale and drop the selection: the composed view scrolling
+off the live bottom into scrollback, the `?1049` alternate-screen swap in either direction (a TUI taking the screen, or
+exiting back to the shell), and an attach, whether to another session or back to the same one.
 
 Dropping the highlight is the honest state: keeping it would paint a range over glyphs the user never selected, and
 copying it would yield that other text. The alternative is to anchor the range to the content (a per-screen selection
