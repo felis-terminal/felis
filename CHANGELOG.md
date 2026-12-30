@@ -20,6 +20,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   the mouse reports a program asked for, or a scroll, by the rules the felis window follows.
 - **Library**: `felis-client-core`'s `search::Search` runs a window's scrollback search: the query, the daemon's hits,
   the walk between them and the bar's text.
+- **Library**: `felis-client-core`'s `hyperlink::LinkGesture` decides when a Ctrl+click opens an OSC 8 link: only the
+  target the last painted frame previewed.
 
 ### Changed
 

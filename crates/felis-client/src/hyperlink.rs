@@ -1,51 +1,12 @@
-//! OSC 8 hyperlink helpers: lookup, click, and hover discovery.
+//! The pointer's icon and the platform launcher an OSC 8 link opens through.
 
 #![allow(unreachable_pub)]
 
 #[cfg(not(target_os = "windows"))]
 use std::process::{Command, Stdio};
 
-use felis_client_core::{ActivationTarget, Modifiers, ShadowScreen};
+use felis_client_core::{ActivationTarget, ShadowScreen};
 use winit::window::CursorIcon;
-
-use crate::GridPos;
-
-/// `None` for cells without a link or when the link table lacks the entry
-/// (mid-rehydrate edge).
-#[must_use]
-pub fn url_at(shadow: &ShadowScreen, cell: GridPos) -> Option<&str> {
-    let cell = shadow.screen().cell(cell.row, cell.col)?;
-    let id = cell.link?;
-    shadow.hyperlink(id).map(|entry| entry.uri.as_str())
-}
-
-/// Resolves the target activated by Ctrl+Left over `cell`, or `None`.
-///
-/// The single source of truth for the pointer icon, preview bar, and click handler.
-/// Returns `None` if Ctrl is absent, the URI fails validation, or `preview_row_free`
-/// is false (REQ-910 requires the preview to be visible before opening).
-#[must_use]
-pub fn activation_target(
-    shadow: &ShadowScreen,
-    cell: Option<GridPos>,
-    mods: Modifiers,
-    preview_row_free: bool,
-) -> Option<ActivationTarget> {
-    if !mods.control_key() || !preview_row_free {
-        return None;
-    }
-    let uri = url_at(shadow, cell?)?;
-    match ActivationTarget::parse(uri) {
-        Ok(target) => Some(target),
-        Err(rejection) => {
-            // The rejection carries no part of the URI
-            // (`docs/explanation/security-model.md`
-            // "OSC 8 hyperlinks and OSC 7 CWD").
-            tracing::debug!(?rejection, "OSC 8 activation refused");
-            None
-        }
-    }
-}
 
 /// `Pointer` while an activation is armed (the Ctrl+Click affordance),
 /// overriding any program request; otherwise the program's `OSC 22` shape
@@ -59,39 +20,6 @@ pub fn pointer_icon(shadow: &ShadowScreen, activation_armed: bool) -> CursorIcon
     shadow
         .pointer_shape()
         .map_or(CursorIcon::Default, css_cursor_to_icon)
-}
-
-/// Whether an applied `GridMsg` can move the activation target under a stationary pointer.
-///
-/// Avoids allocating and re-parsing URIs on palette, title, or other messages that cannot
-/// alter cells, hyperlinks, or pointer shape.
-#[must_use]
-pub const fn grid_msg_moves_hover_target(msg: &felis_client_core::protocol::GridMsg) -> bool {
-    use felis_client_core::protocol::GridMsg as M;
-    matches!(
-        msg,
-        M::RowDelta { .. }
-            | M::Scrolled { .. }
-            | M::Hyperlink { .. }
-            | M::RehydrateBegin
-            | M::RehydrateEnd
-            | M::ViewportState { .. }
-            | M::Size { .. }
-            | M::PointerShape { .. }
-    )
-}
-
-/// Verifies that the last presented frame displayed `target` before allowing activation.
-///
-/// `presented` is `None` when chrome bars or IME compositions claim the bottom row.
-/// Because these states change without mouse events, clicks check the rendered frame
-/// directly to honor REQ-910 ("no preview, no activation").
-#[must_use]
-pub fn activation_matches_preview(
-    presented: Option<&ActivationTarget>,
-    target: &ActivationTarget,
-) -> bool {
-    presented == Some(target)
 }
 
 /// The `OSC 22` payload is a CSS `cursor` keyword; an unknown-but-valid
@@ -296,10 +224,10 @@ fn wide_z(url: &str) -> std::io::Result<Vec<u16>> {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU16;
-
-    use felis_client_core::ActivationRejection;
+    use felis_client_core::grid::{Cell, RowEncode, StyleTable, encode_row};
+    use felis_client_core::hyperlink::{LinkContext, LinkGesture};
     use felis_client_core::protocol::{GridMsg, RowPayload};
+    use felis_client_core::{ActivationRejection, GridPos, Modifiers};
 
     use super::*;
 
@@ -314,141 +242,81 @@ mod tests {
         }
     }
 
-    /// How the daemon ships a plain row: unpadded, no OSC 66 band, clear
-    /// wrap bit.
-    fn packed_row(cells: &[felis_client_core::grid::Cell]) -> Vec<u8> {
-        felis_client_core::grid::encode_row(
-            felis_client_core::grid::RowEncode {
-                cells,
-                pad_to: cells.len(),
-                sized_cells: &[],
-                soft_wrap_continued: false,
-            },
-            &felis_client_core::grid::StyleTable::new(),
-        )
-        .unwrap()
-    }
-
-    /// 1×5 `ShadowScreen` with `cell[0]` carrying OSC 8 link id 1 →
-    /// `<https://example.com>`.
-    fn shadow_with_link() -> ShadowScreen {
-        shadow_with_link_uri("https://example.com")
-    }
-
-    /// As `shadow_with_link`, but with a caller-chosen URI, for building a
-    /// link table entry that the grid's own C0/DEL filter lets through
-    /// (`felis_grid::osc_dispatch::dispatch_osc_8`) but that
-    /// `ActivationTarget::parse` refuses at the activation boundary.
-    fn shadow_with_link_uri(uri: &str) -> ShadowScreen {
+    fn screen_asking_for(shape: Option<&str>) -> ShadowScreen {
         let mut shadow = ShadowScreen::new(1, 5);
         shadow
-            .apply(&GridMsg::Hyperlink {
-                id: 1,
-                anchor: None,
-                uri: uri.to_owned(),
-            })
-            .unwrap();
-        let mut cells: Vec<_> = (0..5)
-            .map(|_| felis_client_core::grid::Cell::default())
-            .collect();
-        cells[0].link = NonZeroU16::new(1);
-        let body = packed_row(&cells);
-        shadow
-            .apply(&GridMsg::RowDelta {
-                rows: vec![(0, RowPayload(body))],
-            })
-            .unwrap();
-        shadow
-    }
-
-    const fn at(row: u16, col: u16) -> GridPos {
-        GridPos { row, col }
-    }
-
-    fn ctrl() -> Modifiers {
-        let mut m = Modifiers::empty();
-        m |= Modifiers::CONTROL;
-        m
-    }
-
-    /// The composition `App::update_mouse_cursor_icon` performs: the icon
-    /// is a function of the armed activation, never of the cell on its
-    /// own. Asserting through it is what keeps the affordance and the
-    /// activation from disagreeing.
-    fn icon_for(
-        shadow: &ShadowScreen,
-        cell: Option<GridPos>,
-        mods: Modifiers,
-        preview_row_free: bool,
-    ) -> CursorIcon {
-        pointer_icon(
-            shadow,
-            activation_target(shadow, cell, mods, preview_row_free).is_some(),
-        )
-    }
-
-    #[test]
-    fn pointer_icon_is_default_without_ctrl_held() {
-        // Hover-only keeps the arrow; otherwise lazygit / vim users would
-        // see Pointer wherever a shell printed an OSC 8 cell.
-        let shadow = shadow_with_link();
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 0)), Modifiers::empty(), true),
-            CursorIcon::Default
-        );
-    }
-
-    #[test]
-    fn pointer_icon_is_pointer_when_ctrl_hovers_a_link_cell() {
-        let shadow = shadow_with_link();
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 0)), ctrl(), true),
-            CursorIcon::Pointer
-        );
-    }
-
-    #[test]
-    fn program_osc_22_shape_applies_without_ctrl() {
-        let mut shadow = shadow_with_link();
-        shadow
             .apply(&GridMsg::PointerShape {
-                name: Some("text".to_owned()),
+                name: shape.map(str::to_owned),
             })
             .unwrap();
+        shadow
+    }
+
+    #[test]
+    fn the_program_osc_22_shape_applies_while_no_link_is_armed() {
         assert_eq!(
-            icon_for(&shadow, Some(at(0, 1)), Modifiers::empty(), true),
+            pointer_icon(&screen_asking_for(Some("text")), false),
             CursorIcon::Text
         );
     }
 
     #[test]
-    fn ctrl_over_link_overrides_program_shape() {
-        // The Ctrl+Click open is imminent.
-        let mut shadow = shadow_with_link();
-        shadow
-            .apply(&GridMsg::PointerShape {
-                name: Some("text".to_owned()),
-            })
-            .unwrap();
+    fn an_armed_link_overrides_the_program_shape() {
         assert_eq!(
-            icon_for(&shadow, Some(at(0, 0)), ctrl(), true),
+            pointer_icon(&screen_asking_for(Some("text")), true),
             CursorIcon::Pointer
         );
     }
 
     #[test]
     fn osc_22_reset_returns_to_default_arrow() {
-        let mut shadow = shadow_with_link();
-        shadow
-            .apply(&GridMsg::PointerShape {
-                name: Some("wait".to_owned()),
-            })
-            .unwrap();
+        let mut shadow = screen_asking_for(Some("wait"));
         shadow.apply(&GridMsg::PointerShape { name: None }).unwrap();
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 1)), Modifiers::empty(), true),
-            CursorIcon::Default
-        );
+        assert_eq!(pointer_icon(&shadow, false), CursorIcon::Default);
+    }
+
+    #[test]
+    fn the_pointer_icon_promises_a_click_only_on_a_link_that_would_open() {
+        for (uri, icon) in [
+            ("https://example.com", CursorIcon::Pointer),
+            ("https://example.com/\u{202e}gpj.exe", CursorIcon::Default),
+        ] {
+            let mut shadow = ShadowScreen::new(1, 1);
+            shadow
+                .apply(&GridMsg::Hyperlink {
+                    id: 1,
+                    anchor: None,
+                    uri: uri.to_owned(),
+                })
+                .unwrap();
+            let cell = Cell {
+                link: std::num::NonZeroU16::new(1),
+                ..Cell::default()
+            };
+            let row = encode_row(
+                RowEncode {
+                    cells: &[cell],
+                    pad_to: 1,
+                    sized_cells: &[],
+                    soft_wrap_continued: false,
+                },
+                &StyleTable::new(),
+            )
+            .unwrap();
+            shadow
+                .apply(&GridMsg::RowDelta {
+                    rows: vec![(0, RowPayload(row))],
+                })
+                .unwrap();
+            let mut links = LinkGesture::default();
+            links.hover(LinkContext {
+                shadow: &shadow,
+                cell: Some(GridPos { row: 0, col: 0 }),
+                mods: Modifiers::CONTROL,
+                preview_row_free: true,
+            });
+            assert_eq!(pointer_icon(&shadow, links.is_armed()), icon, "{uri}");
+        }
     }
 
     #[test]
@@ -459,160 +327,6 @@ mod tests {
         // "none" has no cell-model equivalent.
         assert_eq!(css_cursor_to_icon("none"), CursorIcon::Default);
         assert_eq!(css_cursor_to_icon("made-up"), CursorIcon::Default);
-    }
-
-    #[test]
-    fn pointer_icon_stays_default_when_the_stored_uri_fails_activation() {
-        // The cursor icon must agree with `ActivationTarget::parse`'s refusal so the
-        // pointer never promises a click that activation then refuses.
-        let uri = "https://example.com/\u{202e}gpj.exe";
-        let shadow = shadow_with_link_uri(uri);
-        assert_eq!(url_at(&shadow, at(0, 0)), Some(uri));
-        assert_eq!(
-            ActivationTarget::parse(uri),
-            Err(ActivationRejection::BidiControl)
-        );
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 0)), ctrl(), true),
-            CursorIcon::Default
-        );
-    }
-
-    #[test]
-    fn a_refused_uri_is_no_activation_so_the_press_takes_the_normal_route() {
-        // `on_mouse_input` treats `None` as "not a link click": the press
-        // reaches `held_buttons` and the program. Swallowing it instead
-        // would let a producer blanket the screen with bidi-poisoned OSC 8
-        // links and silently eat every Ctrl+Left a vim / lazygit user made.
-        let shadow = shadow_with_link_uri("https://example.com/\u{202e}gpj.exe");
-        assert_eq!(
-            activation_target(&shadow, Some(at(0, 0)), ctrl(), true),
-            None
-        );
-    }
-
-    #[test]
-    fn no_activation_while_another_bar_holds_the_preview_row() {
-        // REQ-910 shows the preview *while the modifier is held*, so with
-        // the row lost to a search bar, a confirmation, or an IME
-        // composition there is nothing to activate: opening a target the
-        // user was never shown is the spoofing the preview exists to stop.
-        let shadow = shadow_with_link();
-        assert!(activation_target(&shadow, Some(at(0, 0)), ctrl(), true).is_some());
-        assert_eq!(
-            activation_target(&shadow, Some(at(0, 0)), ctrl(), false),
-            None
-        );
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 0)), ctrl(), false),
-            CursorIcon::Default
-        );
-    }
-
-    #[test]
-    fn only_messages_that_can_move_a_cell_or_the_link_table_recompute_the_hover() {
-        use felis_client_core::protocol::{PaletteAction, ThemeAction, ThemeChannel};
-
-        assert!(grid_msg_moves_hover_target(&GridMsg::RowDelta {
-            rows: Vec::new()
-        }));
-        assert!(grid_msg_moves_hover_target(&GridMsg::Hyperlink {
-            id: 1,
-            anchor: None,
-            uri: "https://example.com".to_owned(),
-        }));
-        assert!(grid_msg_moves_hover_target(&GridMsg::PointerShape {
-            name: None
-        }));
-        // A `cat` ships these in the same burst, so answering `true` here
-        // would cost a parse allocation and a `set_cursor` per message.
-        assert!(!grid_msg_moves_hover_target(&GridMsg::Title {
-            value: "x".to_owned()
-        }));
-        assert!(!grid_msg_moves_hover_target(&GridMsg::PaletteColor {
-            index: 1,
-            action: PaletteAction::Reset,
-        }));
-        assert!(!grid_msg_moves_hover_target(&GridMsg::ThemeColor {
-            channel: ThemeChannel::Foreground,
-            action: ThemeAction::Reset,
-        }));
-    }
-
-    #[test]
-    fn pointer_icon_stays_default_on_ctrl_hover_over_plain_cell() {
-        // Ctrl+Click would do nothing here, so the icon must not promise it.
-        let shadow = shadow_with_link();
-        assert_eq!(
-            icon_for(&shadow, Some(at(0, 1)), ctrl(), true),
-            CursorIcon::Default
-        );
-    }
-
-    #[test]
-    fn pointer_icon_stays_default_when_pointer_left_the_window() {
-        // CursorLeft sets cursor_cell = None.
-        let shadow = shadow_with_link();
-        assert_eq!(icon_for(&shadow, None, ctrl(), true), CursorIcon::Default);
-    }
-
-    #[test]
-    fn url_at_returns_none_when_cell_has_no_link() {
-        let mut shadow = ShadowScreen::new(1, 5);
-        let body = packed_row(
-            &(0..5)
-                .map(|_| felis_client_core::grid::Cell::default())
-                .collect::<Vec<_>>(),
-        );
-        shadow
-            .apply(&GridMsg::RowDelta {
-                rows: vec![(0, RowPayload(body))],
-            })
-            .unwrap();
-        assert_eq!(url_at(&shadow, at(0, 0)), None);
-    }
-
-    #[test]
-    fn url_at_returns_uri_for_a_linked_cell() {
-        let shadow = shadow_with_link();
-        assert_eq!(url_at(&shadow, at(0, 0)), Some("https://example.com"));
-        assert_eq!(url_at(&shadow, at(0, 1)), None);
-    }
-
-    /// Pins: a row naming an id the link table never received is
-    /// refused, so no cell on screen can hold an unresolvable link.
-    #[test]
-    fn a_row_naming_an_unknown_link_id_never_reaches_a_cell() {
-        let mut shadow = ShadowScreen::new(1, 5);
-        let mut cells: Vec<_> = (0..5)
-            .map(|_| felis_client_core::grid::Cell::default())
-            .collect();
-        cells[0].link = NonZeroU16::new(99);
-        let body = packed_row(&cells);
-        shadow
-            .apply(&GridMsg::RowDelta {
-                rows: vec![(0, RowPayload(body))],
-            })
-            .expect_err("an unresolved link handle ends the attachment");
-        assert_eq!(url_at(&shadow, at(0, 0)), None);
-    }
-
-    /// States that take the bottom row away (a search bar, confirmation,
-    /// or IME composition) are entered and left with no pointer or modifier
-    /// events, so a press checks what the last frame painted.
-    #[test]
-    fn activation_needs_the_target_the_last_frame_previewed() {
-        let a = ActivationTarget::parse("https://example.com").unwrap();
-        let b = ActivationTarget::parse("https://example.org").unwrap();
-        assert!(activation_matches_preview(Some(&a), &a));
-        assert!(
-            !activation_matches_preview(None, &a),
-            "a frame that previewed nothing arms nothing"
-        );
-        assert!(
-            !activation_matches_preview(Some(&b), &a),
-            "the previewed target is the only one the click may open"
-        );
     }
 
     /// Asserts the terminator is present and is the only NUL.
