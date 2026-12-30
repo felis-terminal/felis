@@ -100,8 +100,8 @@ async fn connect_stdio_command_returns_io_error_when_command_missing() {
     );
 }
 
-/// A child that exits without writing surfaces as a transient
-/// preface IO failure, the shape of an ssh connect failure.
+/// A relay whose daemon went away ends cleanly, so its exit says
+/// nothing the early EOF does not.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connect_stdio_command_fails_the_preface_transiently_when_the_child_exits_silently() {
@@ -112,6 +112,41 @@ async fn connect_stdio_command_fails_the_preface_transiently_when_the_child_exit
         Err(ConnectError::Preface(PrefaceExchangeError::Io(_)))
     ));
     assert!(result.err().is_some_and(|e| e.is_transient()));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dial_ssh_gave_up_on_names_what_failed() {
+    for (code, says) in [
+        (255, "to connect or log in"),
+        (127, "no felis-daemon"),
+        (3, "exit status: 3"),
+    ] {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", &format!("exit {code}")]);
+        let Err(err) = connect_stdio_command(cmd, Offer::ops()).await else {
+            panic!("a relay that exited cannot connect");
+        };
+        assert!(err.to_string().contains(says), "{code}: {err}");
+        assert!(err.is_transient(), "a network that is down comes back");
+        assert!(!err.may_be_a_cold_socket());
+    }
+}
+
+/// The dial must not outlast a child that hung up but lives on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_closed_its_output_and_lives_on_is_an_early_eof() {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", "exec sleep 60 >&-"]);
+    let dial = connect_stdio_command(cmd, Offer::ops());
+    let result = tokio::time::timeout(Duration::from_secs(10), dial)
+        .await
+        .expect("the wait for the exit is bounded");
+    assert!(matches!(
+        result,
+        Err(ConnectError::Preface(PrefaceExchangeError::Io(_)))
+    ));
 }
 
 /// A relay that never answers stands in for `ssh` stuck connecting,

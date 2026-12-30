@@ -43,6 +43,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **SSH**: a remote connection that `ssh` could not make names `ssh`'s exit status and the likely cause, a failed login
+  or a host without `felis-daemon`, instead of only `early eof`.
 - **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
   and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
 - **Sessions**: switching to a session that never set a title, a working directory or a pointer shape no longer keeps

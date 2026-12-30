@@ -66,9 +66,10 @@ and remote attach share the framing, the handshake, the rehydrate path, and the 
 
 Nothing listens on the network on either end, so existing SSH firewall configurations, jump hosts, and `~/.ssh/config`
 entries work unchanged, and felis inherits keys, agents, and 2FA prompts. A plain dial puts no deadline on the `ssh`
-child, so its timeouts follow the user's SSH config; a window's reconnect attempt is bounded. `--ssh-arg` tokens reach
-`ssh` as argv entries verbatim, never through a shell, and the destination follows `--`, so it is never read as an
-option.
+child, so its timeouts follow the user's SSH config; a window's reconnect attempt is bounded. An `ssh` that fails before
+the daemon answers is reported by its exit status, while what it printed stays on the client's stderr. `--ssh-arg`
+tokens reach `ssh` as argv entries verbatim, never through a shell, and the destination follows `--`, so it is never
+read as an option.
 
 The `FRLY` **carrier block** ("Relay carrier block" below), holding the relay's own environment, is the only thing the
 relay can write of its own, once, before the splicing begins; it is omitted when that environment exceeds either frozen

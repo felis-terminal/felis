@@ -323,6 +323,7 @@ impl ErrorKind {
             | ConnectError::Preface(_)
             | ConnectError::EofBeforeWelcome
             | ConnectError::EofMidAttach
+            | ConnectError::SshExited { .. }
             | ConnectError::SendLost => Self::DaemonLost,
             ConnectError::Codec(_)
             | ConnectError::UnexpectedKind { .. }
@@ -1336,6 +1337,12 @@ mod tests {
             ),
             ("EofBeforeWelcome", ConnectError::EofBeforeWelcome),
             ("EofMidAttach", ConnectError::EofMidAttach),
+            (
+                "SshExited",
+                ConnectError::SshExited {
+                    status: std::process::ExitStatus::default(),
+                },
+            ),
             (
                 "Connect",
                 ConnectError::Connect(std::io::Error::other("no socket")),
