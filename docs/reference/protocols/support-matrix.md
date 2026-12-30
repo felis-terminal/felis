@@ -264,7 +264,7 @@ xterm `modifyOtherKeys` (`CSI > 4 ; Pv m`) is tolerated for TUIs that set it bef
 level 2 routes modified keys through CSI u, as if the Kitty protocol were on (REQ-506).
 
 Windows win32-input-mode (`CSI ? 9001 h`) is honored: while active, keys ship as win32-input records
-(`CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`) so a ConPTY daemon rebuilds faithful `INPUT_RECORD`s for PSReadLine / PowerShell
+(`CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _`) so a ConPTY daemon rebuilds the `INPUT_RECORD`s for PSReadLine / PowerShell
 (REQ-507, [key-encoding.md](key-encoding.md)).
 
 | Mode                       | Status |

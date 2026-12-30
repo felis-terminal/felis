@@ -91,7 +91,8 @@ With bit 1 (disambiguate) or bit 8 (report all keys as escapes) active, a key th
   is active; without it a repeat is reported as a press, and a release is not reported at all. A key that is not sent as
   an escape sequence (typed text, and Enter, Tab and Backspace without modifiers) reports no release, and its repeat is
   its bytes again. Every other encoding (legacy, `modifyOtherKeys`, DECKPAM) has no event field, so a repeat is a press
-  there too. win32-input-mode reports both edges through `Kd` and always sets `Rc` to `1`, since each repeat arrives as
+  there too. win32-input-mode reports both edges through `Kd`, except for
+  [text of several UTF-16 units](#windows-win32-input-mode), and always sets `Rc` to `1`, since each repeat arrives as
   its own event.
 - `text`: the codepoints of the OS-composed text, colon-separated, present only for presses while bit 16 (associated
   text) is active, and left out when the text contains a control code or Ctrl turns the key into a control byte (the
@@ -179,6 +180,10 @@ CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
 | `Cs`  | `dwControlKeyState` bitmask | Shift `0x10`, Ctrl `LEFT_CTRL 0x08`, Alt `LEFT_ALT 0x02`                                                                                  |
 | `Rc`  | repeat count                | always `1` (each auto-repeat is a separate event)                                                                                         |
 
+Text of several UTF-16 units (a character outside the BMP, or a dead key that did not compose) is sent as one key-down
+record per unit, in order. The last record carries the key's `Vk` and the earlier ones `0`. The release of such a key is
+encoded as if the key had no text.
+
 A key with neither a `Vk` nor a `Uc` (a modifier, lock or media key, or a dead key) emits nothing. The mode is a
 per-session flag driven by the running program, and the daemon encodes keys against it like the other keyboard modes, so
 a client on any OS attached to a Windows daemon sends win32-input records. The `Sc` / `ENHANCED_KEY` limitation is
@@ -228,11 +233,14 @@ With `macos_option_as_alt = true`, Option is Alt for every key and the layout's 
 
 ### Report size
 
-An encoded key report is at most `MAX_KEY_REPORT_BYTES` = 288 bytes, which the daemon reserves against the session input
+An encoded key report is at most `MAX_KEY_REPORT_BYTES` = 546 bytes, which the daemon reserves against the session input
 budget before it encodes, because the running program can flip keyboard modes between admission and the write.
 
-The bound is the widest form the encoder can produce, which is the Kitty CSI u report carrying both alternate keys and
-associated text. A keycode is a Unicode scalar or a Kitty functional code, so at most 7 decimal digits; `ESC [`, the
-three keycodes and their two `:`, the `;` and two-digit modifier field, the `:` and one-digit event type, the `;`
-opening the text field, and the final `u` come to 32 bytes. Each text codepoint costs at most 7 digits plus one `:`, and
-a codepoint occupies at least one UTF-8 byte, so the 32-byte text cap admits at most 32 of them: 32 + 8 x 32.
+The bound is the wider of two forms. The first is the Kitty CSI u report carrying both alternate keys and associated
+text. A keycode is a Unicode scalar or a Kitty functional code, so at most 7 decimal digits; `ESC [`, the three keycodes
+and their two `:`, the `;` and two-digit modifier field, the `:` and one-digit event type, the `;` opening the text
+field, and the final `u` come to 32 bytes. Each text codepoint costs at most 7 digits plus one `:`, and a codepoint
+occupies at least one UTF-8 byte, so the 32-byte text cap admits at most 32 of them: 32 + 8 x 32 = 288.
+
+The second is win32-input-mode's one record per UTF-16 unit of the text. ASCII text costs the most per UTF-8 byte, 17
+bytes for `ESC [ 0;0;127;1;26;1_`, and the last record's `Vk` takes up to two digits more than `0`: 17 x 32 + 2 = 546.

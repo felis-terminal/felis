@@ -46,12 +46,23 @@ pub const MAX_KEY_TEXT_BYTES: usize = MAX_KEY_CHARACTER_BYTES;
 /// (`docs/reference/protocols/key-encoding.md` "Report size").
 const KEY_REPORT_FIXED_BYTES: usize = 2 + 7 + 1 + 7 + 1 + 7 + 1 + 2 + 1 + 1 + 1 + 1;
 
+/// Kitty CSI u with alternate keys and associated text, which spells
+/// each text codepoint as at most 7 digits plus a separator.
+const MAX_KITTY_KEY_REPORT_BYTES: usize = KEY_REPORT_FIXED_BYTES + 8 * MAX_KEY_TEXT_BYTES;
+
+/// One win32-input record per UTF-16 unit of the text. ASCII costs the
+/// most per UTF-8 byte: `ESC [ 0;0;127;1;26;1_`. The last record's `Vk`
+/// takes up to two digits more than the `0` of the others.
+const MAX_WIN32_KEY_REPORT_BYTES: usize = 17 * MAX_KEY_TEXT_BYTES + 2;
+
 /// Maximum bytes an encoded key report reaches in any keyboard mode,
 /// reserved whole per `InputMsg::Key` because the child can flip modes
-/// between admission and the write. The widest form is Kitty CSI u with
-/// alternate keys and associated text, which spells each text codepoint
-/// as at most 7 digits plus a separator.
-pub const MAX_KEY_REPORT_BYTES: usize = KEY_REPORT_FIXED_BYTES + 8 * MAX_KEY_TEXT_BYTES;
+/// between admission and the write.
+pub const MAX_KEY_REPORT_BYTES: usize = if MAX_WIN32_KEY_REPORT_BYTES > MAX_KITTY_KEY_REPORT_BYTES {
+    MAX_WIN32_KEY_REPORT_BYTES
+} else {
+    MAX_KITTY_KEY_REPORT_BYTES
+};
 
 const _: () = assert!(MAX_KEY_REPORT_BYTES < PTY_INPUT_BUDGET);
 
