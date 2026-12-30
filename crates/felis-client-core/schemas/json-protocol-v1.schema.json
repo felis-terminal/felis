@@ -2708,7 +2708,7 @@
               "type": "object"
             },
             {
-              "description": "A session spawned for this stream, which the daemon removes again if the stream cannot start.",
+              "description": "A session spawned for this stream. It may outlive a stream that ends before `attached`, unless the daemon refused the create.",
               "properties": {
                 "create": {
                   "$ref": "#/$defs/SpawnArgsJson"
