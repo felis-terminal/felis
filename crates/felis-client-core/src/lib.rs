@@ -37,6 +37,7 @@ pub mod logging;
 pub mod outgoing;
 #[cfg(feature = "native")]
 pub mod pipe;
+pub mod pointer;
 pub mod protocol;
 pub mod pull;
 pub mod redraw;
