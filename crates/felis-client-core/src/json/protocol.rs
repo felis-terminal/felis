@@ -14,7 +14,7 @@ use felis_protocol::messages::{
     Urgency,
 };
 
-use super::common::{Base64, DtoError, SessionId, ViewportAnchorJson, session_id_hex};
+use super::common::{Base64, DtoError, SessionId, ThemeJson, ViewportAnchorJson, session_id_hex};
 use super::grid::GridJson;
 use super::image::ImageJson;
 use super::input::{InputJson, KeyEventJson, MouseEventJson};
@@ -25,7 +25,7 @@ use super::spawn::SpawnArgsJson;
 pub const SUPPORTED_VERSIONS: [u32; 1] = [1];
 
 /// The highest minor this build reads and writes under version 1.
-pub const SUPPORTED_MINOR: u32 = 1;
+pub const SUPPORTED_MINOR: u32 = 2;
 
 /// The key a client correlates a request or a stream by. Client-chosen
 /// and unique among the requests and streams it has open; a `u32`
@@ -134,6 +134,19 @@ json_dto! {
         Attach {
             #[serde(flatten)]
             target: AttachTarget,
+            /// The colors this view paints, replacing the writer's own
+            /// as a whole. `null` is refused, as for a notifications
+            /// stream's `kinds`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "present"
+            )]
+            #[cfg_attr(
+                feature = "schema",
+                schemars(with = "ThemeJson", extend("x-felis-minor" = 2))
+            )]
+            theme: Option<ThemeJson>,
         },
         /// [`Request::Send`] that then waits for the session's next
         /// `OSC 133 ; D`. Items: one [`Item::Sent`], then one
@@ -338,6 +351,12 @@ json_dto! {
             /// The daemon wire minor this stream speaks.
             minor: u32,
             session: Box<SessionRow>,
+            /// Whether the daemon ships a compose cycle per
+            /// `next_grid_frame` and closes it with `cycle_end`; when
+            /// not, it pushes frames as they come and sends no
+            /// `cycle_end`. Every writer that agreed minor 2 sends it.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            paced: Option<bool>,
         },
         Grid { msg: GridJson },
         Image { msg: ImageJson },
@@ -637,7 +656,9 @@ pub fn observer_kinds(kinds: Option<&[ObserverKindJson]>) -> Result<Vec<Observer
     Ok(kinds.into_iter().collect())
 }
 
-/// A daemon request a JSON request or stream opener maps to.
+/// A daemon request a JSON request or stream opener maps to. An
+/// attach's `theme` is not part of it: the daemon takes it as a
+/// `ConfigureTheme` once attached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonRequest {
     Ops(OpsToDaemonMsg),
@@ -691,6 +712,7 @@ impl TryFrom<Open> for DaemonRequest {
         Ok(match open {
             Open::Attach {
                 target: AttachTarget::Session(session),
+                theme: _,
             } => Self::Session(SessionToDaemonMsg::Attach {
                 target: DomainAttachTarget::Id(session.0),
                 live_only: false,
@@ -698,6 +720,7 @@ impl TryFrom<Open> for DaemonRequest {
             }),
             Open::Attach {
                 target: AttachTarget::Create(args),
+                theme: _,
             } => Self::Session(SessionToDaemonMsg::Create {
                 args: args.into(),
                 image_regions: false,
@@ -1076,9 +1099,12 @@ impl ClientMessage {
                 stream: Open::Notifications { kinds: Some(_), .. },
                 ..
             } => 1,
-            Self::Request { .. } | Self::Open { .. } | Self::Input { .. } | Self::Cancel { .. } => {
-                0
-            }
+            Self::Open {
+                stream: Open::Attach { theme: Some(_), .. },
+                ..
+            } => 2,
+            Self::Input { input, .. } => input.minor(),
+            Self::Request { .. } | Self::Open { .. } | Self::Cancel { .. } => 0,
         }
     }
 }

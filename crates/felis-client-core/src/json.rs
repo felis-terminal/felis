@@ -52,8 +52,9 @@ mod spawn;
 mod timestamp;
 
 pub use common::{
-    BASE64_PATTERN, Base64, DtoError, GridDimsJson, RequestedDimsJson, RgbJson, SESSION_ID_PATTERN,
-    SessionId, ViewportAnchorJson, session_id_from_hex, session_id_hex,
+    BASE64_PATTERN, Base64, DtoError, GridDimsJson, PaletteSlotJson, RequestedDimsJson, RgbJson,
+    SESSION_ID_PATTERN, SessionId, ThemeJson, ViewportAnchorJson, session_id_from_hex,
+    session_id_hex,
 };
 pub use felis_grid::row_json;
 pub use grid::{

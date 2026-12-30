@@ -12,6 +12,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Added
 
+- **Wire**: JSON protocol minor 2. A client scrolls by a relative `viewport_step`, an `attach` stream carries the view's
+  own `theme`, and `attached` says in `paced` whether the daemon paces the stream. In `felis-client-core::json`,
+  `Open::Attach` gains `theme` and `Item::Attached` gains `paced`.
 - **Library**: `felis-client-core`'s `key_input` turns a keystroke into the message the daemon admits and says whether
   it returns a scrolled-back view to the live screen; `viewport::scroll_request` does the same for a scroll.
 - **Library**: `felis-client-core`'s `json::ErrorObject` converts from `ConnectError` and `SpawnConnectError`, so an

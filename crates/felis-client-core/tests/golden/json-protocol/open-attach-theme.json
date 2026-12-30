@@ -1,0 +1,30 @@
+{
+  "id": 8,
+  "stream": {
+    "session": "0123456789abcdef0123456789abcdef",
+    "stream": "attach",
+    "theme": {
+      "bg": {
+        "b": 38,
+        "g": 27,
+        "r": 26
+      },
+      "fg": {
+        "b": 245,
+        "g": 202,
+        "r": 192
+      },
+      "palette": [
+        {
+          "index": 1,
+          "rgb": {
+            "b": 142,
+            "g": 118,
+            "r": 247
+          }
+        }
+      ]
+    }
+  },
+  "type": "open"
+}

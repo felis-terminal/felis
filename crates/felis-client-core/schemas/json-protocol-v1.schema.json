@@ -1703,6 +1703,28 @@
           "type": "object"
         },
         {
+          "description": "Scrolls from wherever the daemon holds the view, so steps\nsent before a reply lands accumulate.",
+          "properties": {
+            "rows": {
+              "description": "Positive toward history, negative toward the live bottom.",
+              "format": "int32",
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            },
+            "type": {
+              "const": "viewport_step",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rows"
+          ],
+          "type": "object",
+          "x-felis-minor": 2
+        },
+        {
           "properties": {
             "direction": {
               "$ref": "#/$defs/PromptJumpJson"
@@ -1764,6 +1786,13 @@
               "maximum": 4294967295,
               "minimum": 0,
               "type": "integer"
+            },
+            "paced": {
+              "description": "Whether the daemon ships a compose cycle per\n`next_grid_frame` and closes it with `cycle_end`; when\nnot, it pushes frames as they come and sends no\n`cycle_end`. Every writer that agreed minor 2 sends it.",
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "session": {
               "$ref": "#/$defs/SessionRow"
@@ -2724,6 +2753,11 @@
             "stream": {
               "const": "attach",
               "type": "string"
+            },
+            "theme": {
+              "$ref": "#/$defs/ThemeJson",
+              "description": "The colors this view paints, replacing the writer's own\nas a whole. `null` is refused, as for a notifications\nstream's `kinds`.",
+              "x-felis-minor": 2
             }
           },
           "required": [
@@ -2892,6 +2926,24 @@
           "type": "object"
         }
       ]
+    },
+    "PaletteSlotJson": {
+      "properties": {
+        "index": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rgb": {
+          "$ref": "#/$defs/RgbJson"
+        }
+      },
+      "required": [
+        "index",
+        "rgb"
+      ],
+      "type": "object"
     },
     "ProgramStatusObject": {
       "description": "One OSC 7501 record, every value as the program sent it. `state` and\n`kind` are open vocabularies: a value this build does not list is a\nnewer one, not an error.",
@@ -4354,6 +4406,49 @@
         "cursor"
       ],
       "type": "string"
+    },
+    "ThemeJson": {
+      "description": "The colors a view paints, which the session answers `OSC\n10/11/12` and `OSC 4` queries with. A color left out is the\ndaemon's default.",
+      "properties": {
+        "bg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RgbJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RgbJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fg": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RgbJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "palette": {
+          "description": "Each index at most once.",
+          "items": {
+            "$ref": "#/$defs/PaletteSlotJson"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     },
     "UnderlineStyleJson": {
       "enum": [
