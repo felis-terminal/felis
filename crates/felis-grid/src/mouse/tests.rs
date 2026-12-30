@@ -47,8 +47,8 @@ fn sgr_pixels_encoding_reports_the_pixel_pair_not_the_cell() {
 #[test]
 fn mouse_events_encode_per_protocol_and_encoding() {
     use MouseAction::{Drag, Motion, Press, Release};
-    use MouseButton::{Button9, Button11, Left, WheelUp};
-    use MouseEncoding::{Default as X10, Sgr};
+    use MouseButton::{Button9, Button11, Left, Middle, Right, WheelUp};
+    use MouseEncoding::{Default as X10, Sgr, SgrPixels};
     use MouseProtocol::{AnyMotion, ButtonAndDrag, ButtonEvents};
     let none = InputMods::empty();
     for (case, button, action, mods, (x, y), protocol, encoding, expected) in [
@@ -142,7 +142,6 @@ fn mouse_events_encode_per_protocol_and_encoding() {
             Sgr,
             Some(b"\x1b[<129;10;5M"),
         ),
-        // The X10 release overload applies only to regular buttons (cb < 64).
         (
             "a wheel release keeps its code",
             Some(WheelUp),
@@ -164,7 +163,47 @@ fn mouse_events_encode_per_protocol_and_encoding() {
             Some(b"\x1b[<131;10;5m"),
         ),
         (
-            "Shift+Left release strips only the overload bits",
+            "SGR release names the right button",
+            Some(Right),
+            Release,
+            none,
+            (10, 5),
+            ButtonEvents,
+            Sgr,
+            Some(b"\x1b[<2;10;5m"),
+        ),
+        (
+            "SGR release names the middle button",
+            Some(Middle),
+            Release,
+            none,
+            (10, 5),
+            ButtonEvents,
+            Sgr,
+            Some(b"\x1b[<1;10;5m"),
+        ),
+        (
+            "SGR-pixels release names the right button",
+            Some(Right),
+            Release,
+            none,
+            (10, 5),
+            ButtonEvents,
+            SgrPixels,
+            Some(b"\x1b[<2;10;5m"),
+        ),
+        (
+            "Ctrl+Right release carries the button and the modifier",
+            Some(Right),
+            Release,
+            InputMods::CTRL,
+            (10, 5),
+            ButtonEvents,
+            Sgr,
+            Some(b"\x1b[<18;10;5m"),
+        ),
+        (
+            "Shift+Left release carries the modifier",
             Some(Left),
             Release,
             InputMods::SHIFT,
@@ -204,6 +243,26 @@ fn mouse_events_encode_per_protocol_and_encoding() {
             ButtonEvents,
             X10,
             Some(b"\x1b[M\x23\x21\x21"),
+        ),
+        (
+            "X10 release cannot name the right button",
+            Some(Right),
+            Release,
+            none,
+            (10, 5),
+            ButtonEvents,
+            X10,
+            Some(b"\x1b[M\x23\x2a\x25"),
+        ),
+        (
+            "X10 wheel release omits the overload",
+            Some(WheelUp),
+            Release,
+            none,
+            (10, 5),
+            ButtonEvents,
+            X10,
+            Some(b"\x1b[M\x60\x2a\x25"),
         ),
     ] {
         let e = ev(button, action, mods, x, y);
