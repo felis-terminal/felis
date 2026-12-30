@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use felis_client_core::pointer::WheelDelta;
 use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation, MouseButton};
 use felis_client_core::{Modifiers, NamedKey};
 use winit::dpi::PhysicalPosition;
@@ -25,15 +26,6 @@ pub(crate) enum WindowInput {
     Key(KeyPress),
     Ime(ImeInput),
     DroppedFile(PathBuf),
-}
-
-/// Positive `y` is away from the user (scroll up).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum WheelDelta {
-    /// Notches, from a wheel.
-    Lines(f32, f32),
-    /// Physical pixels, from a touchpad.
-    Pixels(f64, f64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

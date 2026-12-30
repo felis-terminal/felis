@@ -3,27 +3,24 @@
 use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
+    pointer::{ScreenView, WheelDelta},
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
 };
 
 use super::{
-    ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, DragState,
-    Duration, ElementState, FontSource, FrameInput, GridMsg, ImageData, ImageId, ImageMsg,
-    ImageSource, Ime, InputMsg, Instant, KeyEvent, Modifiers, MouseAction, MouseButton,
-    MouseScrollDelta, Outbox, PipeState, PressRouting, RenderError, Renderer, SearchDirection,
-    SearchHitRecord, SearchToClientMsg, SearchUiMode, Selection, SelectionMode, SessionHex,
-    SurfaceError, SurfaceTarget, SwitchState, WheelEncoding, WindowEvent, WindowId,
+    ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, Duration,
+    ElementState, FontSource, FrameInput, GridMsg, ImageData, ImageId, ImageMsg, ImageSource, Ime,
+    InputMsg, Instant, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, Outbox, PipeState,
+    RenderError, Renderer, SearchDirection, SearchHitRecord, SearchToClientMsg, SearchUiMode,
+    SessionHex, SurfaceError, SurfaceTarget, SwitchState, WindowEvent, WindowId,
     activation_matches_preview, activation_target, apply_option_as_alt, apply_window_backdrop,
-    compose_window_title, daemon_closed_outcome, error, forwarded_press_dismisses_selection,
-    grid_change_invalidates_selection, grid_msg_moves_hover_target, ime_commit_bytes, info, input,
-    map_button, mem, open_url, should_start_selection, warn, wheel_arrow_bytes, wheel_buttons,
-    wheel_encoding_for, wheel_pixels_to_rows, wheel_starts_new_stream, wheel_y_ticks,
-    wheel_zoom_delta_px, window_attributes,
+    compose_window_title, daemon_closed_outcome, error, grid_msg_moves_hover_target,
+    ime_commit_bytes, info, input, map_button, mem, open_url, warn, window_attributes,
 };
 use crate::frame_wake;
 use crate::option_compose;
-use crate::window_input::{ImeInput, KeyPress, WheelDelta, WindowInput};
+use crate::window_input::{ImeInput, KeyPress, WindowInput};
 use crate::winit_keys;
 
 fn apply_renderer_effect(renderer: &mut Renderer, effect: RendererEffect) {
@@ -356,8 +353,7 @@ impl App {
             }
             WindowInput::PointerLeft => {
                 // A re-entry's first CursorMoved must count as "new cell".
-                self.cursor_cell = None;
-                self.cursor_px = None;
+                self.pointer.left_window();
                 self.pointer_px = None;
                 self.update_post_mouse_state();
                 self.update_mouse_cursor_icon();
@@ -367,47 +363,14 @@ impl App {
                 // moves a pointer-reactive shader.
                 self.pointer_px = Some(position);
                 self.update_post_mouse_state();
-                let Some(cell) = self.position_to_cell(position) else {
+                let Some((cell, pixel)) = self.locate(position) else {
                     return;
                 };
-                // Even within the same cell, so a button / wheel event
-                // reports fresh sub-cell pixels under `?1016`.
-                self.cursor_px = self.position_to_pixel(position);
-                if self.cursor_cell == Some(cell) {
-                    return;
+                let entered = self.pointer.cell() != Some(cell);
+                self.point(|pointer, ctx| pointer.moved(cell, pixel, ctx));
+                if entered {
+                    self.update_mouse_cursor_icon();
                 }
-                self.cursor_cell = Some(cell);
-                self.update_mouse_cursor_icon();
-                // A selection drag stops before the mouse-to-PTY path so the
-                // program doesn't also see it.
-                let drag_button_held = self.held_buttons.is_held(MouseButton::Left)
-                    || self.held_buttons.is_held(MouseButton::Right);
-                if drag_button_held && let DragState::Selected(sel) = &mut self.drag {
-                    sel.extend(cell);
-                    self.update_renderer_selection();
-                    return;
-                }
-                // CursorMoved only reaches here once the cursor crossed into
-                // a new cell, so this is a genuine drag, not the click.
-                if self.held_buttons.is_held(MouseButton::Left)
-                    && let DragState::Pending(anchor, mode) = self.drag
-                {
-                    let mut sel = match mode {
-                        SelectionMode::Linear => Selection::new(anchor),
-                        SelectionMode::Rectangle => Selection::new_rectangle(anchor),
-                    };
-                    sel.extend(cell);
-                    self.drag = DragState::Selected(sel);
-                    self.update_renderer_selection();
-                    return;
-                }
-                let action = if self.held_buttons.is_empty() {
-                    MouseAction::Motion
-                } else {
-                    MouseAction::Drag
-                };
-                let button = self.held_buttons.last();
-                self.emit_mouse(button, action, cell);
             }
             WindowInput::Button { pressed, button } => self.on_mouse_input(pressed, button),
             WindowInput::Wheel(delta) => self.on_wheel(delta),
@@ -553,10 +516,7 @@ impl App {
                     tracing::debug!(conn_gen, live = self.conn_gen, "stale grid frame; dropping");
                     return;
                 }
-                // `grid_change_invalidates_selection` needs the alt-screen
-                // flag and the viewport on both sides of the apply.
-                let alt_screen_before = self.shadow.alt_screen();
-                let viewport_before = (self.shadow.viewport(), self.shadow.viewport_anchor());
+                let view_before = ScreenView::of(&self.shadow);
                 if let Err(err) = self.shadow.apply(&msg) {
                     // A value the frame layer cannot catch: `packed_cells`
                     // is opaque `bytes` to the envelope, and a coordinate
@@ -630,16 +590,7 @@ impl App {
                     }
                     _ => {}
                 }
-                // See `grid_change_invalidates_selection`.
-                if matches!(self.drag, DragState::Selected(_))
-                    && grid_change_invalidates_selection(
-                        &msg,
-                        alt_screen_before,
-                        self.shadow.alt_screen(),
-                        viewport_before,
-                    )
-                {
-                    self.drag = DragState::Idle;
+                if self.pointer.on_grid(&msg, view_before, &self.shadow) {
                     self.update_renderer_selection();
                 }
                 // A compose-cycle frame answers the outstanding pull (facet
@@ -1077,7 +1028,9 @@ impl App {
             self.fire_shader_event(&ShaderEvent::LeftPress);
         }
         self.update_post_mouse_state();
-        let Some(cell) = self.cursor_cell else { return };
+        let Some(cell) = self.pointer.cell() else {
+            return;
+        };
         // Ctrl+Left on an armed OSC 8 cell opens the URL without program forwarding.
         // Recomputed here rather than read from `hover_target` so the press acts on
         // the cell it landed in rather than the last hovered cell.
@@ -1111,169 +1064,24 @@ impl App {
             }
             return;
         }
-        // A release takes the path its own press took; the mouse-mode /
-        // Shift predicate can flip while the button is down.
-        if !pressed {
-            match self.held_buttons.release(button) {
-                Some(PressRouting::Grabbed) => {
-                    // A click that never dragged leaves a stranded anchor.
-                    if matches!(self.drag, DragState::Pending(..)) {
-                        self.drag = DragState::Idle;
-                    }
-                    // Linux PRIMARY auto-copy; nothing selected after a
-                    // no-drag click or a mid-hold grid invalidation.
-                    if self.selection().is_some() {
-                        self.auto_copy_selection_to_primary();
-                    }
-                }
-                Some(PressRouting::Forwarded) => {
-                    self.emit_mouse(Some(button), MouseAction::Release, cell);
-                }
-                // The client swallowed the press whole, or it landed before
-                // this window had the pointer; the program saw no press.
-                None => {}
-            }
-            return;
-        }
-        // Shift overrides program-side capture (xterm convention).
-        let mouse_mode_active = self.shadow.mouse_protocol_active();
-        let shift_held = self.modifiers.shift_key();
-        if button == MouseButton::Left && should_start_selection(mouse_mode_active, shift_held) {
-            self.drag = if self.modifiers.alt_key() {
-                // Alt+press anchors a rectangle (macOS Option+drag; right-drag
-                // is the xterm sibling below). A "rectangle word" has no
-                // meaning, so the streak resets.
-                self.click_streak.reset();
-                DragState::Pending(cell, SelectionMode::Rectangle)
+        self.point(|pointer, ctx| {
+            if pressed {
+                pointer.pressed(button, Instant::now(), ctx)
             } else {
-                let streak = self.click_streak.record(Instant::now(), cell);
-                let grid = self.shadow.screen();
-                match streak {
-                    2 => DragState::Selected(
-                        Selection::word_at(grid, cell).unwrap_or_else(|| Selection::new(cell)),
-                    ),
-                    3 => DragState::Selected(
-                        Selection::line_at(grid, cell.row).unwrap_or_else(|| Selection::new(cell)),
-                    ),
-                    // A click with no drag leaves nothing highlighted: the
-                    // user clicked to dismiss, not to select.
-                    _ => DragState::Pending(cell, SelectionMode::Linear),
-                }
-            };
-            self.update_renderer_selection();
-            self.held_buttons
-                .press(MouseButton::Left, PressRouting::Grabbed);
-            return;
-        }
-        // Forwarded to the program: no multi-click selection is being built.
-        if button == MouseButton::Left {
-            self.click_streak.reset();
-        }
-        // Right+Press starts a rectangle selection (xterm convention).
-        if button == MouseButton::Right && should_start_selection(mouse_mode_active, shift_held) {
-            self.drag = DragState::Selected(Selection::new_rectangle(cell));
-            self.update_renderer_selection();
-            self.held_buttons
-                .press(MouseButton::Right, PressRouting::Grabbed);
-            return;
-        }
-        // Middle-click pastes PRIMARY (xterm / urxvt / alacritty / kitty),
-        // Shift overriding mouse mode. Selection stays untouched: xterm
-        // defines paste as independent of selection state.
-        if button == MouseButton::Middle && (!mouse_mode_active || shift_held) {
-            self.paste_from_primary();
-            return;
-        }
-        // See `forwarded_press_dismisses_selection` for why Middle is
-        // excluded.
-        if forwarded_press_dismisses_selection(button)
-            && matches!(self.drag, DragState::Selected(_))
-        {
-            self.drag = DragState::Idle;
-            self.update_renderer_selection();
-        }
-        self.held_buttons.press(button, PressRouting::Forwarded);
-        self.emit_mouse(Some(button), MouseAction::Press, cell);
+                pointer.released(button, ctx)
+            }
+        });
     }
 
     fn on_wheel(&mut self, delta: WheelDelta) {
-        let Some(cell) = self.cursor_cell else { return };
-        // macOS delivers inertia as ordinary MouseWheel events and winit
-        // 0.30 cannot flag them (`wheel_starts_new_stream`), so without
-        // the latch a Ctrl press landing during leftover inertia would
-        // turn an in-flight scroll into a font zoom.
-        let now = Instant::now();
-        let gap = self.last_wheel_at.map(|t| now.saturating_duration_since(t));
-        self.last_wheel_at = Some(now);
-        if wheel_starts_new_stream(gap) {
-            self.wheel_zoom_latched = self.modifiers.control_key();
-        }
-        // Ctrl+wheel zoom (kitty, alacritty, browsers) preempts the program
-        // even on alt-screen + mouse-mode, so a tmux user can still zoom;
-        // Shift doesn't gate it. The latch keeps zoom tied to the stream's
-        // opening intent.
-        if self.wheel_zoom_latched && self.modifiers.control_key() {
-            let dpx = wheel_zoom_delta_px(delta);
-            if dpx != 0.0 {
-                self.adjust_font_size(dpx);
-            }
-            return;
-        }
-        let mouse_mode_active = self.shadow.mouse_protocol_active();
-        let on_alt = self.shadow.alt_screen();
-        // Shift+wheel escapes a mouse-grabbing program (htop, mc,
-        // vim+mouse) to page through history, as kitty / wezterm do.
-        let force_scroll = self.modifiers.shift_key() && !on_alt;
-        let encoding = if force_scroll {
-            WheelEncoding::Scroll
-        } else {
-            wheel_encoding_for(mouse_mode_active, on_alt)
-        };
-        match encoding {
-            WheelEncoding::MouseButtons => {
-                for button in wheel_buttons(delta) {
-                    self.emit_mouse(Some(button), MouseAction::Press, cell);
-                }
-            }
-            WheelEncoding::ArrowKeys => {
-                let bytes = wheel_arrow_bytes(delta, self.modifiers.shift_key());
-                if !bytes.is_empty() {
-                    self.send_input(&InputMsg::KeyBytes(bytes));
-                }
-            }
-            WheelEncoding::Scroll => {
-                // Wheel rolled up = scroll back into history.
-                let shift = self.modifiers.shift_key();
-                if shift {
-                    // One tick = one half-page (kitty's scroll_half_page): a
-                    // half-page per trackpad pixel is unusable.
-                    let ticks = wheel_y_ticks(delta);
-                    if ticks == 0 {
-                        return;
-                    }
-                    let step = if ticks > 0 {
-                        felis_client_core::action::ScrollStep::HalfPageUp
-                    } else {
-                        felis_client_core::action::ScrollStep::HalfPageDown
-                    };
-                    for _ in 0..ticks.unsigned_abs() {
-                        self.apply_scroll(step);
-                    }
-                } else {
-                    let cell_h = self
-                        .renderer
-                        .as_ref()
-                        .map_or(20.0, |renderer| f64::from(renderer.cell_metrics().height));
-                    let rows = wheel_pixels_to_rows(
-                        delta,
-                        cell_h,
-                        self.scroll_multiplier,
-                        &mut self.scroll_pixel_accum_y,
-                    );
-                    self.scroll_by_rows(rows);
-                }
-            }
-        }
+        let cell_height = self
+            .renderer
+            .as_ref()
+            .map_or(20.0, |renderer| f64::from(renderer.cell_metrics().height));
+        let multiplier = self.scroll_multiplier;
+        self.point(|pointer, ctx| {
+            pointer.wheel(delta, cell_height, multiplier, Instant::now(), ctx)
+        });
     }
 
     fn on_redraw(&mut self, event_loop: &ActiveEventLoop) {

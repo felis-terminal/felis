@@ -45,4 +45,3 @@ mod lifecycle;
 mod mouse;
 mod render_config;
 mod search;
-mod selection;

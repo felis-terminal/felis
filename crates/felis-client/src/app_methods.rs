@@ -1,17 +1,17 @@
 //! `App` inherent methods.
 
 use super::{
-    Action, ActivationTarget, App, AppEvent, ClipboardScope, DEFAULT_FONT_SIZE_LOGICAL_PX,
-    DragState, GridPos, ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing,
-    Modifiers, MouseAction, MouseButton, MouseEvent, MouseState, Offer, PhysicalPosition,
-    PhysicalSize, PipeState, Pumps, Reconnector, RegionToDaemonMsg, Renderer, SearchDirection,
-    SearchHitRecord, SearchHitSpan, SearchOverlay, SearchToDaemonMsg, SearchUi, SearchUiMode,
-    Selection, SessionInfo, SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord,
-    ViewportPosition, activation_target, compose_window_title, composed_row_for_line, config,
-    configured_font_size_logical_px, font_features_differ, font_settings_differ,
-    font_stack_inputs_differ, info, keymap_adapter, launch_args, live_font_size_differs,
-    pointer_icon, preedit_from_ime, renderer_config_with, reported_theme_differs,
-    resolve_local_socket, resolve_post_chain, shader_events, viewport_for_hit, warn,
+    Action, ActivationTarget, App, AppEvent, ClipboardScope, DEFAULT_FONT_SIZE_LOGICAL_PX, GridPos,
+    ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing, Modifiers, MouseButton,
+    MouseState, Offer, PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector,
+    RegionToDaemonMsg, Renderer, SearchDirection, SearchHitRecord, SearchHitSpan, SearchOverlay,
+    SearchToDaemonMsg, SearchUi, SearchUiMode, Selection, SessionInfo, SessionToDaemonMsg,
+    SurfaceTarget, SwitchState, Theme, TrailRecord, ViewportPosition, activation_target,
+    compose_window_title, composed_row_for_line, config, configured_font_size_logical_px,
+    font_features_differ, font_settings_differ, font_stack_inputs_differ, info, keymap_adapter,
+    launch_args, live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
+    reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events,
+    viewport_for_hit, warn,
 };
 use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
@@ -19,6 +19,7 @@ use felis_client_core::confirm::{ConfirmDecision, PendingConfirm, decide_confirm
 use felis_client_core::connector::{Carrier, RemoteSpawn, connect_carrier};
 use felis_client_core::key_input::key_input;
 use felis_client_core::pipe::write_region_file;
+use felis_client_core::pointer::{Pointer, PointerContext, PointerOutput, PointerRequest};
 use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
 use felis_client_core::roster::RingKey;
 use felis_client_core::viewport::{ViewportIntent, scroll_request};
@@ -56,7 +57,7 @@ impl App {
             rows != grid.rows() || cols != grid.cols()
         };
         if dims_changed {
-            self.drag = DragState::Idle;
+            self.pointer.clear_selection();
             self.update_renderer_selection();
         }
         self.shadow.local_resize(rows, cols);
@@ -92,8 +93,10 @@ impl App {
         let Some(position) = self.pointer_px else {
             return;
         };
-        self.cursor_cell = self.position_to_cell(position);
-        self.cursor_px = self.position_to_pixel(position);
+        match self.locate(position) {
+            Some((cell, pixel)) => self.pointer.relocate(cell, pixel),
+            None => self.pointer.left_window(),
+        }
     }
 
     /// Without the IME re-anchor the popup would lag the new layout until
@@ -200,7 +203,7 @@ impl App {
     fn hover_link_target(&self) -> Option<ActivationTarget> {
         activation_target(
             &self.shadow,
-            self.cursor_cell,
+            self.pointer.cell(),
             self.modifiers,
             self.link_preview_row_free(),
         )
@@ -257,10 +260,7 @@ impl App {
     }
 
     pub(crate) const fn selection(&self) -> Option<Selection> {
-        match self.drag {
-            DragState::Selected(sel) => Some(sel),
-            DragState::Idle | DragState::Pending(..) => None,
-        }
+        self.pointer.selection()
     }
 
     pub(crate) fn on_accessibility(&mut self, event: &accesskit_winit::WindowEvent) {
@@ -382,9 +382,9 @@ impl App {
             pos_uv: self.pointer_px.map_or(OUTSIDE, to_uv),
             last_press_uv: self.last_press_px.map_or(OUTSIDE, to_uv),
             buttons: [
-                f32::from(u8::from(self.held_buttons.is_held(MouseButton::Left))),
-                f32::from(u8::from(self.held_buttons.is_held(MouseButton::Right))),
-                f32::from(u8::from(self.held_buttons.is_held(MouseButton::Middle))),
+                f32::from(u8::from(self.pointer.is_held(MouseButton::Left))),
+                f32::from(u8::from(self.pointer.is_held(MouseButton::Right))),
+                f32::from(u8::from(self.pointer.is_held(MouseButton::Middle))),
                 0.0,
             ],
         });
@@ -1583,12 +1583,12 @@ impl App {
         }
     }
 
-    /// Returns `None` only before the renderer is ready; clamping is
-    /// [`cell_for_position`]'s.
-    pub(crate) fn position_to_cell(&self, position: PhysicalPosition<f64>) -> Option<GridPos> {
+    /// The cell under `position` and its `?1016` pixel. `None` only before
+    /// the renderer is ready.
+    pub(crate) fn locate(&self, position: PhysicalPosition<f64>) -> Option<(GridPos, (u16, u16))> {
         let renderer = self.renderer.as_ref()?;
         let metrics = renderer.cell_metrics();
-        Some(cell_for_position(
+        let cell = cell_for_position(
             position,
             renderer.content_origin_px(),
             [metrics.width, metrics.height],
@@ -1598,44 +1598,37 @@ impl App {
                 pixel_w: 0,
                 pixel_h: 0,
             },
-        ))
+        );
+        let pixel = report_pixel(position.into(), renderer.content_origin_px().into());
+        Some((cell, pixel))
     }
 
-    /// `None` before the renderer is ready; the convention is
-    /// [`report_pixel`]'s.
-    pub(crate) fn position_to_pixel(&self, position: PhysicalPosition<f64>) -> Option<(u16, u16)> {
-        let renderer = self.renderer.as_ref()?;
-        Some(report_pixel(
-            position.into(),
-            renderer.content_origin_px().into(),
-        ))
-    }
-
-    /// The single place the client's 0-based [`GridPos`] becomes the
-    /// wire's 1-based `(x=col, y=row)`: the X10/SGR mouse encodings are
-    /// 1-based and the daemon-side encoder emits it unchanged. The pixel
-    /// pair is for `?1016`.
-    pub(crate) fn emit_mouse(
-        &self,
-        button: Option<MouseButton>,
-        action: MouseAction,
-        cell: GridPos,
+    /// `gesture` runs against the screen and modifiers of this moment.
+    pub(crate) fn point(
+        &mut self,
+        gesture: impl FnOnce(&mut Pointer, PointerContext<'_>) -> PointerOutput,
     ) {
-        // Only `?1016` reads the pixel pair, and a real mouse gesture
-        // always follows a motion that fills it.
-        let (px, py) = self
-            .cursor_px
-            .unwrap_or_else(|| (cell.col.saturating_add(1), cell.row.saturating_add(1)));
-        let event = MouseEvent {
-            button,
-            action,
-            mods: self.modifiers.to_input_mods(),
-            x: cell.col.saturating_add(1),
-            y: cell.row.saturating_add(1),
-            px,
-            py,
-        };
-        self.send_input(&InputMsg::Mouse(event));
+        let output = gesture(
+            &mut self.pointer,
+            PointerContext {
+                shadow: &self.shadow,
+                effective_minor: self.effective_minor,
+                mods: self.modifiers,
+            },
+        );
+        if output.selection_changed {
+            self.update_renderer_selection();
+        }
+        for message in &output.messages {
+            self.send_input(message);
+        }
+        match output.request {
+            Some(PointerRequest::PastePrimary) => self.paste_from_primary(),
+            Some(PointerRequest::CopyToPrimary) => self.auto_copy_selection_to_primary(),
+            // One notch is one pixel (browsers, kitty, alacritty).
+            Some(PointerRequest::Zoom(notches)) => self.adjust_font_size(notches as f32),
+            None => {}
+        }
     }
 }
 

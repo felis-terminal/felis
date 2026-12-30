@@ -22,7 +22,7 @@ pub(crate) use felis_client_core::local_socket::resolve_local_socket;
 use felis_client_core::{
     ActivationTarget, Carrier, Clipboard, ConfigSource, DialError, DialedConnection, GridPos,
     ImageId, ImageLayout, ImageShadow, InMemoryClipboard, Keymap, LANDING_REMOTE_SPAWN, Landing,
-    Modifiers, Offer, Reconnector, Selection, SelectionMode, ShadowScreen,
+    Modifiers, Offer, Reconnector, Selection, ShadowScreen,
     action::{Action, ClipboardScope, IpcAction, SwitchDirection},
     config,
     config::{Backdrop, BuiltinShader, GUI_CLIENT_ID, PostShaderChoice, compose_window_title},
@@ -52,9 +52,9 @@ fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .context("build tokio runtime")
 }
 use felis_client_core::protocol::{
-    ColSpan, GridMsg, ImageMsg, InputMsg, MouseAction, MouseButton, MouseEvent, OpsToClientMsg,
-    PushMsg, RegionToClientMsg, RegionToDaemonMsg, RetargetTarget, SearchToClientMsg,
-    SearchToDaemonMsg, SessionHex, SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
+    ColSpan, GridMsg, ImageMsg, InputMsg, MouseButton, OpsToClientMsg, PushMsg, RegionToClientMsg,
+    RegionToDaemonMsg, RetargetTarget, SearchToClientMsg, SearchToDaemonMsg, SessionHex,
+    SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
 };
 use felis_render_core::{
     ImageData, ImageSource,
@@ -106,12 +106,13 @@ mod winit_keys;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use event_sink::EventSink;
+use felis_client_core::pointer::Pointer;
 use hyperlink::{
     activation_matches_preview, activation_target, grid_msg_moves_hover_target, open_url,
     pointer_icon,
 };
 use window_host::WindowHost;
-use window_input::{ImeInput, WheelDelta};
+use window_input::ImeInput;
 
 /// User events posted from the IPC reader task to the winit loop.
 ///
@@ -1259,9 +1260,9 @@ struct App {
     /// Keeps a burst of chords to a single fetch at a time
     /// (`switch_intent.rs`).
     pending_switch: switch_intent::PendingSwitch,
-    /// `None` while the pointer is outside the window or the renderer has
-    /// no cell metrics yet.
-    cursor_cell: Option<GridPos>,
+    /// Has no place while the pointer is outside the window or the renderer
+    /// has no cell metrics yet.
+    pointer: Pointer,
     /// The re-validated target under the pointer while Ctrl is held,
     /// kept in lockstep with the cursor icon by `update_mouse_cursor_icon`
     /// (`docs/explanation/security-model.md` "OSC 8 hyperlinks and OSC 7
@@ -1278,12 +1279,6 @@ struct App {
     /// not dedupe, and on Wayland each call is a theme lookup plus a
     /// pointer-surface commit.
     cursor_icon: Option<winit::window::CursorIcon>,
-    /// 1-based, content-block relative, for the `?1016` SGR-pixel mouse
-    /// encoding on button / wheel events, which carry no position.
-    cursor_px: Option<(u16, u16)>,
-    /// Read on motion to decide `Drag` vs `Motion`, and on release to
-    /// route the release the same way as its press.
-    held_buttons: HeldButtons,
     /// Rebuilt by `reload_config` when [`Self::clipboard_cfg`] changes.
     clipboard: Arc<dyn Clipboard>,
     /// Held so `reload_config` rebuilds the backend only on a change:
@@ -1291,10 +1286,6 @@ struct App {
     clipboard_cfg: config::ClipboardConfig,
     /// The `pipe` chord's `osc_52` source.
     last_osc_52_write: Option<Vec<u8>>,
-    drag: DragState,
-    /// Cycles 1 → 2 → 3 → 1 (a 4th rapid click resets to single, matching
-    /// xterm / kitty / alacritty).
-    click_streak: ClickStreak,
     /// `None` when the key is unset. The baseline the zoom chords move
     /// away from and Ctrl+Shift+0 returns to.
     configured_font_size_logical_px: Option<f32>,
@@ -1321,17 +1312,6 @@ struct App {
     macos_option_as_alt: bool,
     key_presses: option_compose::KeyPresses,
     held_modifiers: input::HeldModifiers,
-    /// Sub-row residue from touchpad `PixelDelta` events; without it every
-    /// pixel event collapses to ±1 row, so slow gestures lose sub-row
-    /// resolution and fast flicks cap at one row.
-    scroll_pixel_accum_y: f64,
-    /// Delimits wheel streams via [`WHEEL_STREAM_IDLE`].
-    last_wheel_at: Option<Instant>,
-    /// Latched at stream start: a Ctrl press that lands during leftover
-    /// trackpad inertia must not flip an in-flight scroll into a zoom.
-    /// winit 0.30 cannot label inertia events (see
-    /// [`wheel_starts_new_stream`]).
-    wheel_zoom_latched: bool,
     /// Linux delivers one wheel notch as `LineDelta(0, ±1)` with no OS
     /// scroll acceleration; touchpad pixel-deltas are velocity-scaled
     /// already and are left untouched.
@@ -1398,7 +1378,7 @@ struct App {
     /// Retained so a live `reload_config` can reconfigure the blink clock.
     cursor_cfg: config::CursorConfig,
     /// Physical window pixels, `None` outside the window. Distinct from
-    /// [`Self::cursor_px`]: the shader contract wants the window, not the
+    /// the program's `?1016` pixels: the shader contract wants the window, not the
     /// grid.
     pointer_px: Option<PhysicalPosition<f64>>,
     /// Same units; the shader contract reports it so an effect can anchor
@@ -1468,17 +1448,13 @@ impl App {
             reconnecting: false,
             terminal_exit: None,
             exit_requested: false,
-            cursor_cell: None,
+            pointer: Pointer::new(),
             hover_target: None,
             presented_link_target: None,
             cursor_icon: None,
-            cursor_px: None,
-            held_buttons: HeldButtons::default(),
             clipboard: build_clipboard(&startup.clipboard_cfg),
             clipboard_cfg: startup.clipboard_cfg,
             last_osc_52_write: None,
-            drag: DragState::Idle,
-            click_streak: ClickStreak::new(),
             configured_font_size_logical_px: startup.font_size_logical_px,
             current_font_size_logical_px: initial_font_size,
             decorations: window_cfg.decorations,
@@ -1489,9 +1465,6 @@ impl App {
             macos_option_as_alt: window_cfg.macos_option_as_alt,
             key_presses: option_compose::KeyPresses::for_platform(window_cfg.macos_option_as_alt),
             held_modifiers: input::HeldModifiers::default(),
-            scroll_pixel_accum_y: 0.0,
-            last_wheel_at: None,
-            wheel_zoom_latched: false,
             scroll_multiplier: startup.mouse_cfg.clamped_scroll_multiplier(),
             shell_cfg: startup.shell_cfg,
             // Set from the platform in `resumed` once the window exists.
@@ -1840,167 +1813,6 @@ fn preedit_from_ime(ime: &ImeInput, cursor_cell: GridPos) -> Option<PreeditOverl
     }
 }
 
-/// Recorded at press time because the routing cannot be re-derived at
-/// release: the mouse-mode / Shift predicate ([`should_start_selection`])
-/// can flip mid-hold, and either direction breaks the press/release
-/// pairing a reporting program relies on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PressRouting {
-    /// Consumed client-side (a selection gesture, Ctrl+Left hyperlink
-    /// open, Middle paste); the release must stay silent too.
-    Grabbed,
-    /// Its release owes the program a matching report.
-    Forwarded,
-}
-
-/// A `Vec` rather than a map: insertion order is what the motion arm reads
-/// to pick the button it reports a drag under.
-#[derive(Debug, Default)]
-struct HeldButtons(Vec<(MouseButton, PressRouting)>);
-
-impl HeldButtons {
-    /// A repeat press with no intervening release replaces the entry:
-    /// winit never sends two presses of one button without a release, so
-    /// the repeat is proof the release was missed (a `CursorLeft` mid-hold
-    /// makes `MouseInput` bail before the release path).
-    fn press(&mut self, button: MouseButton, routing: PressRouting) {
-        self.0.retain(|(b, _)| *b != button);
-        self.0.push((button, routing));
-    }
-
-    /// `None` means no press was recorded: the caller drops the release
-    /// rather than handing the program a release with no press.
-    fn release(&mut self, button: MouseButton) -> Option<PressRouting> {
-        let idx = self.0.iter().position(|(b, _)| *b == button)?;
-        Some(self.0.remove(idx).1)
-    }
-
-    fn is_held(&self, button: MouseButton) -> bool {
-        self.0.iter().any(|(b, _)| *b == button)
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// What a drag report is attributed to.
-    fn last(&self) -> Option<MouseButton> {
-        self.0.last().map(|(b, _)| *b)
-    }
-}
-
-/// "Dragging" vs "settled" is deliberately not a variant split: it is
-/// derived from `App::held_buttons`, so a missed release cannot
-/// desynchronize two copies of the same fact.
-enum DragState {
-    Idle,
-    /// A single click landed here; the first drag motion into a new cell
-    /// promotes it, a plain release discards it (xterm / alacritty
-    /// convention). The mode is fixed at press time: Alt+press anchors a
-    /// Rectangle.
-    Pending(GridPos, SelectionMode),
-    /// Extending while a starting button is held, persisting after
-    /// release for the copy path.
-    Selected(Selection),
-}
-
-/// 500 ms matches xterm's default `multiClickTime` and kitty / alacritty.
-const CLICK_INTERVAL: Duration = Duration::from_millis(500);
-
-/// Cycles 1 → 2 → 3 → 1: single-click drag anchor, word
-/// (`Selection::word_at`), row (`Selection::line_at`).
-#[derive(Debug)]
-struct ClickStreak {
-    last_at: Option<Instant>,
-    last_cell: Option<GridPos>,
-    count: u8,
-}
-
-impl ClickStreak {
-    const fn new() -> Self {
-        Self {
-            last_at: None,
-            last_cell: None,
-            count: 0,
-        }
-    }
-
-    fn record(&mut self, now: Instant, cell: GridPos) -> u8 {
-        let same_cell = self.last_cell == Some(cell);
-        let in_window = self
-            .last_at
-            .is_some_and(|t| now.duration_since(t) <= CLICK_INTERVAL);
-        let next = if same_cell && in_window {
-            (self.count % 3) + 1
-        } else {
-            1
-        };
-        self.last_at = Some(now);
-        self.last_cell = Some(cell);
-        self.count = next;
-        next
-    }
-
-    /// Called when the program grabs the press.
-    const fn reset(&mut self) {
-        self.last_at = None;
-        self.last_cell = None;
-        self.count = 0;
-    }
-}
-
-/// Mouse mode on but Shift held is the xterm convention for "override the
-/// program's mouse capture, this drag is mine".
-const fn should_start_selection(mouse_mode_active: bool, shift_held: bool) -> bool {
-    !mouse_mode_active || shift_held
-}
-
-/// A press is the "click elsewhere" gesture whether or not the program
-/// consumes it. Middle is the exception: its no-mouse-mode meaning is
-/// "paste PRIMARY", which xterm defines as independent of selection
-/// state.
-const fn forwarded_press_dismisses_selection(button: MouseButton) -> bool {
-    matches!(button, MouseButton::Left | MouseButton::Right)
-}
-
-/// True if scrollback entered under the highlight or the `?1049` alt-screen
-/// swapped. `alt_screen_before`/`alt_screen_now` bracket `Shadow::apply`
-/// because `ModeFlags` resends unchanged alt-screen bits on unrelated mode
-/// updates; only an actual transition indicates a screen swap.
-fn grid_change_invalidates_selection(
-    msg: &GridMsg,
-    alt_screen_before: bool,
-    alt_screen_now: bool,
-    viewport_before: (u32, Option<ViewportAnchor>),
-) -> bool {
-    alt_screen_before != alt_screen_now || viewport_message_enters_scrollback(msg, viewport_before)
-}
-
-/// The selection holds visible-row coordinates, so a view that moves
-/// drops it (xterm), into history or back to live. An offset grown by
-/// exactly the rows output pushed keeps it: same lines on screen.
-fn viewport_message_enters_scrollback(
-    msg: &GridMsg,
-    (offset_before, anchor_before): (u32, Option<ViewportAnchor>),
-) -> bool {
-    let GridMsg::ViewportState {
-        lines_from_bottom,
-        anchor,
-        ..
-    } = msg
-    else {
-        return false;
-    };
-    if *lines_from_bottom == 0 {
-        return offset_before > 0;
-    }
-    let same_lines = anchor_before
-        .zip(*anchor)
-        .and_then(|(before, now)| before.rows_until(now))
-        .is_some_and(|grown| i64::from(*lines_from_bottom) - i64::from(offset_before) == grown);
-    !same_lines
-}
-
 const fn map_button(button: WinitMouseButton) -> Option<MouseButton> {
     match button {
         WinitMouseButton::Left => Some(MouseButton::Left),
@@ -2014,153 +1826,6 @@ const fn map_button(button: WinitMouseButton) -> Option<MouseButton> {
         WinitMouseButton::Other(11) => Some(MouseButton::Button11),
         WinitMouseButton::Other(_) => None,
     }
-}
-
-/// Matches xterm's `alternateScroll` (default-on since patch #221),
-/// alacritty's `scrolling.alternate_scroll`, and kitty: the wheel must do
-/// something in `less` / `man` / `vim`, which sit on the alt screen
-/// without mouse mode. Primary-screen wheel scrolls scrollback, as every
-/// modern terminal does; xterm's "drop" is the outlier.
-#[derive(Debug, PartialEq, Eq)]
-enum WheelEncoding {
-    /// `?1000` / `?1002` / `?1003`: raw buttons via [`wheel_buttons`].
-    MouseButtons,
-    /// Alt-screen pager: `ESC [ A` / `ESC [ B` via [`wheel_arrow_bytes`].
-    ArrowKeys,
-    /// Primary screen, no mouse mode: `InputMsg::Viewport`.
-    Scroll,
-}
-
-/// The `Scroll` arm needs no viewport state: the daemon clamps an
-/// over-deep request.
-const fn wheel_encoding_for(mouse_mode_active: bool, on_alternate_screen: bool) -> WheelEncoding {
-    if mouse_mode_active {
-        WheelEncoding::MouseButtons
-    } else if on_alternate_screen {
-        WheelEncoding::ArrowKeys
-    } else {
-        WheelEncoding::Scroll
-    }
-}
-
-/// `f64::signum` returns `1.0` for positive zero (IEEE 754), which would
-/// synthesize a spurious tick on an axis with no motion.
-fn signum_or_zero(v: f64) -> f64 {
-    if v == 0.0 {
-        0.0
-    } else if v > 0.0 {
-        1.0
-    } else {
-        -1.0
-    }
-}
-
-/// Positive = up. Line-deltas round to nearest (≥ 1 if non-zero);
-/// pixel-deltas collapse to ±1 so touchpad smooth-scroll doesn't
-/// synthesize a swarm of events per swipe. Shared by
-/// [`wheel_arrow_bytes`] and the Ctrl+wheel zoom so both count a notch
-/// the same way.
-fn wheel_y_ticks(delta: WheelDelta) -> i32 {
-    let dy = match delta {
-        WheelDelta::Lines(_, y) => f64::from(y),
-        WheelDelta::Pixels(_, py) => signum_or_zero(py),
-    };
-    let mag = dy.abs();
-    if mag == 0.0 {
-        return 0;
-    }
-    let count = (mag.round() as i32).max(1);
-    if dy > 0.0 { count } else { -count }
-}
-
-/// Positive scrolls into history. `LineDelta` scales by `line_multiplier`
-/// and clears `pixel_accum_y` so device switches discard stale residue.
-/// `PixelDelta` ignores the multiplier (touchpad deltas are already
-/// velocity-scaled) and accumulates sub-cell pixels across events.
-fn wheel_pixels_to_rows(
-    delta: WheelDelta,
-    cell_height_px: f64,
-    line_multiplier: f64,
-    pixel_accum_y: &mut f64,
-) -> i32 {
-    let cell_height_px = cell_height_px.max(1.0);
-    match delta {
-        WheelDelta::Lines(_, y) => {
-            *pixel_accum_y = 0.0;
-            (f64::from(y) * line_multiplier).round() as i32
-        }
-        WheelDelta::Pixels(_, py) => {
-            *pixel_accum_y += py;
-            let rows = (*pixel_accum_y / cell_height_px).trunc() as i32;
-            *pixel_accum_y = f64::mul_add(f64::from(rows), -cell_height_px, *pixel_accum_y);
-            rows
-        }
-    }
-}
-
-/// Shift+wheel sends `PageUp` / `PageDown`, as xterm `alternateScroll`,
-/// alacritty, and kitty do. Always CSI form regardless of DECCKM,
-/// matching `encode_named`, so wheel- and key-driven arrows produce
-/// identical bytes.
-fn wheel_arrow_bytes(delta: WheelDelta, shift_held: bool) -> Vec<u8> {
-    let ticks = wheel_y_ticks(delta);
-    if ticks == 0 {
-        return Vec::new();
-    }
-    let seq: &[u8] = match (ticks > 0, shift_held) {
-        (true, false) => b"\x1b[A",
-        (false, false) => b"\x1b[B",
-        (true, true) => b"\x1b[5~",
-        (false, true) => b"\x1b[6~",
-    };
-    seq.repeat(ticks.unsigned_abs() as usize)
-}
-
-/// Browser / kitty / alacritty convention: one notch = ±1 px. `0.0` when
-/// there is no vertical motion, so the modifier alone never zooms.
-fn wheel_zoom_delta_px(delta: WheelDelta) -> f32 {
-    wheel_y_ticks(delta) as f32
-}
-
-/// Stream events arrive within frames; new gestures follow a human-scale
-/// pause. On macOS, winit collapses trackpad inertia onto ordinary
-/// `MouseWheel` events without distinct phase data, leaving the inter-event
-/// gap as the only signal.
-const WHEEL_STREAM_IDLE: Duration = Duration::from_millis(100);
-
-/// Whether the zoom-vs-scroll decision must be taken afresh from the live
-/// modifiers (`None` = first event ever).
-fn wheel_starts_new_stream(since_prev: Option<Duration>) -> bool {
-    since_prev.is_none_or(|gap| gap >= WHEEL_STREAM_IDLE)
-}
-
-fn wheel_buttons(delta: WheelDelta) -> Vec<MouseButton> {
-    // xterm's encoding is one button per tick: N events for line-deltas
-    // ≥ 1.0, a single event for pixel-deltas.
-    let (x, y) = match delta {
-        WheelDelta::Lines(x, y) => (f64::from(x), f64::from(y)),
-        WheelDelta::Pixels(px, py) => (signum_or_zero(px), signum_or_zero(py)),
-    };
-    let mut out = Vec::new();
-    let yticks = y.abs().round() as u32;
-    let yticks = yticks.max(u32::from(y.abs() > 0.0));
-    for _ in 0..yticks {
-        out.push(if y > 0.0 {
-            MouseButton::WheelUp
-        } else {
-            MouseButton::WheelDown
-        });
-    }
-    let xticks = x.abs().round() as u32;
-    let xticks = xticks.max(u32::from(x.abs() > 0.0));
-    for _ in 0..xticks {
-        out.push(if x > 0.0 {
-            MouseButton::WheelRight
-        } else {
-            MouseButton::WheelLeft
-        });
-    }
-    out
 }
 
 /// Every later connection is `install_new_session`'s increment of it.

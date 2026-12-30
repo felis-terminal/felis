@@ -16,6 +16,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   it returns a scrolled-back view to the live screen; `viewport::scroll_request` does the same for a scroll.
 - **Library**: `felis-client-core`'s `json::ErrorObject` converts from `ConnectError` and `SpawnConnectError`, so an
   embedder answers its client for a failed `Relay::connect` as the relay does for a stream's own dial.
+- **Library**: `felis-client-core`'s `pointer::Pointer` turns pointer motion, buttons and the wheel into a selection,
+  the mouse reports a program asked for, or a scroll, by the rules the felis window follows.
 
 ### Changed
 
