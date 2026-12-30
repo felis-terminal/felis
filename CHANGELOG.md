@@ -18,6 +18,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   embedder answers its client for a failed `Relay::connect` as the relay does for a stream's own dial.
 - **Library**: `felis-client-core`'s `pointer::Pointer` turns pointer motion, buttons and the wheel into a selection,
   the mouse reports a program asked for, or a scroll, by the rules the felis window follows.
+- **Library**: `felis-client-core`'s `search::Search` runs a window's scrollback search: the query, the daemon's hits,
+  the walk between them and the bar's text.
 
 ### Changed
 
@@ -32,6 +34,11 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 - **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
   and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
+- **Search**: text committed by an input method goes into the query of an open scrollback search instead of to the
+  shell, so a search for Japanese or other composed text works; while a confirmation bar is open it answers the
+  question, as a key does.
+- **Search**: opening a new search while the last one is still running stops the old one, whose remaining hits used to
+  be listed among the new query's.
 
 ## [0.6.0] - 2026-12-29
 

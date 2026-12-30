@@ -524,7 +524,7 @@ impl App {
         if let Some(viewport) = self.pipe_state.settle_returning(&landed, keep_parked)
             && viewport.offset > 0
         {
-            self.send_viewport_at(viewport.offset, viewport.anchor);
+            self.send_input(&viewport.request());
         }
     }
 }

@@ -647,7 +647,8 @@ under `protocols/`, with the drop bytes flowing client → daemon → PTY so the
 The client drives IME through winit (REQ-805). A composition renders as an underline-styled overlay on the active row
 and shifts the cursor to show its extent; only the commit crosses the wire, and it crosses as `InputMsg::KeyBytes`: a
 finalized UTF-8 string is not a keystroke, so the modifier and disambiguation logic a key report carries does not apply
-to it. The daemon's cursor therefore does not move while a candidate is being chosen.
+to it. The daemon's cursor therefore does not move while a candidate is being chosen. While a search or a confirmation
+is open, the commit goes to its bar first, as a key would.
 
 ### Input-method substitutions that arrive without marked text
 

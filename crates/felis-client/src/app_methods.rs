@@ -4,14 +4,12 @@ use super::{
     Action, ActivationTarget, App, AppEvent, ClipboardScope, DEFAULT_FONT_SIZE_LOGICAL_PX, GridPos,
     ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing, Modifiers, MouseButton,
     MouseState, Offer, PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector,
-    RegionToDaemonMsg, Renderer, SearchDirection, SearchHitRecord, SearchHitSpan, SearchOverlay,
-    SearchToDaemonMsg, SearchUi, SearchUiMode, Selection, SessionInfo, SessionToDaemonMsg,
-    SurfaceTarget, SwitchState, Theme, TrailRecord, ViewportPosition, activation_target,
-    compose_window_title, composed_row_for_line, config, configured_font_size_logical_px,
-    font_features_differ, font_settings_differ, font_stack_inputs_differ, info, keymap_adapter,
-    launch_args, live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
-    reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events,
-    viewport_for_hit, warn,
+    RegionToDaemonMsg, Renderer, SearchHitSpan, SearchOverlay, Selection, SessionInfo,
+    SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord, activation_target,
+    compose_window_title, config, configured_font_size_logical_px, font_features_differ,
+    font_settings_differ, font_stack_inputs_differ, info, keymap_adapter, launch_args,
+    live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
+    reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events, warn,
 };
 use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
@@ -20,8 +18,10 @@ use felis_client_core::connector::{Carrier, RemoteSpawn, connect_carrier};
 use felis_client_core::key_input::key_input;
 use felis_client_core::pipe::write_region_file;
 use felis_client_core::pointer::{Pointer, PointerContext, PointerOutput, PointerRequest};
-use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
+use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims};
 use felis_client_core::roster::RingKey;
+use felis_client_core::search::{Search, SearchOutput};
+use felis_client_core::viewport::ViewportPosition;
 use felis_client_core::viewport::{ViewportIntent, scroll_request};
 use felis_client_core::{
     FontSizeStep, NamedKey, OpenFrom, PipeRegionSource, PipeTarget, SendError,
@@ -215,8 +215,7 @@ impl App {
     /// `link_preview_active = true` because the caller is deciding whether
     /// a preview may exist at all.
     pub(crate) fn link_preview_row_free(&self) -> bool {
-        let search_active =
-            self.search.mode != SearchUiMode::Off && !self.format_search_label().is_empty();
+        let search_active = !self.search.label().is_empty();
         let confirm_active = self
             .pending_confirm
             .as_ref()
@@ -805,192 +804,46 @@ impl App {
         }
     }
 
-    /// Pressing the chord during an Active search restarts compose without
-    /// dragging old matches forward.
     pub(crate) fn enter_search_compose(&mut self) {
-        self.search = SearchUi {
-            mode: SearchUiMode::Composing,
-            ..SearchUi::default()
-        };
+        let output = self.search.compose();
+        self.run_search(output);
+    }
+
+    pub(crate) fn run_search(&mut self, output: SearchOutput) {
         self.redraw.request();
-    }
-
-    /// A reply stream still in the event queue is discarded by the mode
-    /// gate in the frame handler.
-    pub(crate) fn cancel_search(&mut self) {
-        self.stop_search_stream();
-        self.search = SearchUi::default();
-        self.redraw.request();
-    }
-
-    /// Without this the daemon keeps walking a scrollback nobody is
-    /// watching. Exactly one terminal still lands, and
-    /// [`AppEvent::SearchEnded`] ignores it because the bar does not
-    /// hold that id.
-    fn stop_search_stream(&mut self) {
-        let Some(stream_id) = self.search.stream.take() else {
-            return;
-        };
-        if let Some(outgoing) = self.outgoing.as_ref() {
-            self.report_send_failure(outgoing.cancel_stream(stream_id));
-        }
-    }
-
-    /// `true` when the search bar consumed the key.
-    pub(crate) fn handle_search_compose_key(
-        &mut self,
-        key: &PressedKey,
-        text: Option<&str>,
-    ) -> bool {
-        match key {
-            PressedKey::Named(NamedKey::Escape) => {
-                self.cancel_search();
-                true
-            }
-            PressedKey::Named(NamedKey::Enter) => {
-                if self.search.query.is_empty() {
-                    // The daemon would reject an empty needle anyway.
-                    self.cancel_search();
-                } else {
-                    self.commit_search_query();
-                }
-                true
-            }
-            PressedKey::Named(NamedKey::Backspace) => {
-                self.search.query.pop();
-                self.redraw.request();
-                true
-            }
-            // winit surfaces the IME-resolved string via `text`, which
-            // already handles uppercase / dead-key composition.
-            _ => {
-                if let Some(t) = text
-                    && !t.is_empty()
-                    && t.chars().all(|c| !c.is_control())
-                {
-                    self.search.query.push_str(t);
-                    self.redraw.request();
-                    return true;
-                }
-                false
-            }
-        }
-    }
-
-    /// n / N (vim convention: `n` = deeper into scrollback, `N` = back
-    /// toward live) and Esc. `true` when consumed.
-    pub(crate) fn handle_search_active_key(
-        &mut self,
-        key: &PressedKey,
-        text: Option<&str>,
-    ) -> bool {
-        if matches!(key, PressedKey::Named(NamedKey::Escape)) {
-            self.cancel_search();
-            return true;
-        }
-        // `n` / `N` arrive as `PressedKey::Character`; winit hands upper-case via
-        // `text` when Shift is held.
-        let Some(ch) = text.and_then(|s| s.chars().next()) else {
-            return false;
-        };
-        if text.is_some_and(|s| s.chars().count() != 1) {
-            return false;
-        }
-        match ch {
-            'n' => {
-                self.advance_search_hit(SearchDirection::Older);
-                true
-            }
-            'N' => {
-                self.advance_search_hit(SearchDirection::Newer);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Wraps at both ends, matching kitty / wezterm.
-    pub(crate) fn advance_search_hit(&mut self, direction: SearchDirection) {
-        let Some(next) =
-            next_search_index(self.search.current, self.search.matches.len(), direction)
-        else {
-            return;
-        };
-        self.search.current = Some(next);
-        let rows = self.shadow.screen().rows();
-        let max_scroll = self.shadow.viewport_max().saturating_sub(u32::from(rows));
-        // Sent even when the shadow already shows the hit: a step still
-        // in flight may have moved the daemon's view off it. A request
-        // that does not move earns no `ViewportState` to ride a redraw on,
-        // so the `is_current` color flips locally.
-        let request = hit_navigation(
-            &self.search.matches[next],
-            self.viewport_position(),
-            rows,
-            max_scroll,
-        );
-        self.send_viewport_at(request.offset, request.anchor);
-        self.redraw.request();
-    }
-
-    pub(crate) fn build_search_overlay(&self) -> Option<SearchOverlay> {
-        if self.search.mode == SearchUiMode::Off {
-            return None;
-        }
-        let label = self.format_search_label();
-        let visible_hits = self.collect_visible_hits();
-        Some(SearchOverlay {
-            label,
-            visible_hits,
-        })
-    }
-
-    pub(crate) fn format_search_label(&self) -> String {
-        format_search_label(&self.search)
-    }
-
-    pub(crate) fn collect_visible_hits(&self) -> Vec<SearchHitSpan> {
-        visible_hit_spans(
-            &self.search.matches,
-            self.search.current,
-            self.shadow.viewport_anchor(),
-            self.shadow.viewport(),
-            self.shadow.screen().rows(),
-        )
-    }
-
-    pub(crate) fn commit_search_query(&mut self) {
-        // A re-typed query supersedes the one still streaming, or the
-        // daemon walks two scrollbacks for one visible search.
-        self.stop_search_stream();
-        let msg = SearchToDaemonMsg::Query {
-            query: self.search.query.clone(),
-            options: felis_client_core::protocol::SearchOptions::default(),
-            source: felis_client_core::protocol::SearchSource::Scrollback,
-            session: None,
-        };
         let Some(outgoing) = self.outgoing.as_ref() else {
             return;
         };
-        let stream_id = match outgoing.open_stream(&msg, OpenFrom::Attached) {
-            Ok(stream_id) => stream_id,
-            Err(SendError::Invalid(err)) => {
-                refuse_search(&mut self.search, err.to_string());
-                self.redraw.request();
-                return;
+        if let Some(stream) = output.cancel {
+            self.report_send_failure(outgoing.cancel_stream(stream));
+        }
+        if let Some(query) = output.open {
+            match outgoing.open_stream(&query, OpenFrom::Attached) {
+                Ok(stream) => self.search.opened(stream),
+                Err(SendError::Invalid(err)) => self.search.refused(err.to_string()),
+                Err(err) => self.report_send_failure(Err(err)),
             }
-            Err(err) => {
-                self.report_send_failure(Err(err));
-                return;
-            }
-        };
-        self.search.matches.clear();
-        self.search.current = None;
-        self.search.streaming = true;
-        self.search.error = None;
-        self.search.mode = SearchUiMode::Active;
-        self.search.stream = Some(stream_id);
-        self.redraw.request();
+        }
+        if let Some(view) = output.view {
+            self.send_input(&view.request());
+        }
+    }
+
+    pub(crate) fn build_search_overlay(&self) -> Option<SearchOverlay> {
+        self.search.is_open().then(|| SearchOverlay {
+            label: self.search.label(),
+            visible_hits: self
+                .search
+                .visible_hits(&self.shadow)
+                .into_iter()
+                .map(|hit| SearchHitSpan {
+                    row: hit.row,
+                    col_start: hit.col_start,
+                    col_end: hit.col_end,
+                    is_current: hit.is_current,
+                })
+                .collect(),
+        })
     }
 
     /// `false` when no binding matched or a contextual gate (bare-End at
@@ -1376,7 +1229,7 @@ impl App {
         // retaining the existing grid until then gives a frozen previous view
         // rather than a blank flash.
         self.image_shadow = ImageShadow::new();
-        self.search = SearchUi::default();
+        self.search = Search::default();
         // A fetch outstanding on the replaced connection can never answer.
         self.pending_switch.cancel();
         // There is no roster to update: the next chord's own fetch sees
@@ -1403,7 +1256,7 @@ impl App {
         self.outgoing = Some(outbox);
         // Ids are per-connection, so a stream the departed connection had
         // open means nothing here.
-        self.search = SearchUi::default();
+        self.search = Search::default();
         self.pump = Some(Pumps::spawn(
             reader,
             writer,
@@ -1475,23 +1328,17 @@ impl App {
     /// round-trip `GridMsg::ViewportState`. The offset was computed from
     /// the shadow's, so it names the shadow's anchor.
     pub(crate) fn send_viewport(&self, lines_from_bottom: u32) {
-        self.send_viewport_at(lines_from_bottom, self.shadow.viewport_anchor());
+        let position = ViewportPosition {
+            offset: lines_from_bottom,
+            anchor: self.shadow.viewport_anchor(),
+        };
+        self.send_input(&position.request());
     }
 
     /// `0` goes without an anchor whatever it was computed from: the
     /// live bottom follows output.
-    pub(crate) fn send_viewport_at(&self, lines_from_bottom: u32, anchor: Option<ViewportAnchor>) {
-        self.send_input(&InputMsg::Viewport {
-            lines_from_bottom,
-            anchor: anchor.filter(|_| lines_from_bottom > 0),
-        });
-    }
-
     pub(crate) const fn viewport_position(&self) -> ViewportPosition {
-        ViewportPosition {
-            offset: self.shadow.viewport(),
-            anchor: self.shadow.viewport_anchor(),
-        }
+        ViewportPosition::shown(&self.shadow)
     }
 
     /// No-op at the bottom so redundant `Viewport` frames are not sent.
@@ -1499,6 +1346,18 @@ impl App {
         if !self.viewport_live() {
             self.send_viewport(0);
         }
+    }
+
+    /// Text an input method committed goes where the keys typed now would.
+    pub(crate) fn commit_text(&mut self, text: &str) {
+        if self.handle_confirm_key(&PressedKey::Other, Some(text)) {
+            return;
+        }
+        if let Some(output) = self.search.text(text, &self.shadow) {
+            self.run_search(output);
+            return;
+        }
+        self.ferry_key_bytes(text.as_bytes().to_vec());
     }
 
     /// Typing after browsing scrollback drops you at the prompt (kitty /
@@ -1632,112 +1491,6 @@ impl App {
     }
 }
 
-/// Wraps at both ends, matching kitty / wezterm. `matches` is
-/// newest-first, so a first `n` starts at the youngest hit and a first
-/// `N` at the oldest.
-pub(crate) const fn next_search_index(
-    current: Option<usize>,
-    len: usize,
-    direction: SearchDirection,
-) -> Option<usize> {
-    if len == 0 {
-        return None;
-    }
-    Some(match (current, direction) {
-        (None, SearchDirection::Older) => 0,
-        (None, SearchDirection::Newer) => len - 1,
-        (Some(i), SearchDirection::Older) => (i + 1) % len,
-        (Some(i), SearchDirection::Newer) => (i + len - 1) % len,
-    })
-}
-
-/// The first painted segment's row, not the logical line's top: a
-/// stitched line's match may start rows below `line_index`, and centering
-/// the top could leave the highlight off-screen.
-pub(crate) fn search_hit_anchor_line(hit: &SearchHitRecord) -> i64 {
-    hit.col_spans
-        .first()
-        .map_or(hit.line_index, |seg| seg.line_index)
-}
-
-/// The `Viewport` request that brings `hit` into view. Computed in the
-/// newer of the hit's frame and the view's: projecting into the older one
-/// can carry a scrollback hit across `0`, which the daemon reads as the
-/// live bottom, or leave a hit found on the live screen at `0` after it
-/// scrolled into history.
-pub(crate) fn hit_navigation(
-    hit: &SearchHitRecord,
-    shown: ViewportPosition,
-    rows: u16,
-    max_scroll: u32,
-) -> ViewportPosition {
-    let shift = hit_shift(hit, shown.anchor);
-    let in_view_frame = match shift {
-        Some(shift) => hit.anchor.is_none() || shift >= 0 && shown.anchor.is_some(),
-        None => false,
-    };
-    let (line, anchor, max_scroll) = if in_view_frame {
-        let shift = shift.unwrap_or(0);
-        (
-            search_hit_anchor_line(hit) - shift,
-            shown.anchor,
-            max_scroll,
-        )
-    } else {
-        // The view's maximum belongs to its own, older frame; the daemon
-        // clamps, and answers a stale generation with the live bottom.
-        (search_hit_anchor_line(hit), hit.anchor, u32::MAX)
-    };
-    ViewportPosition {
-        offset: viewport_for_hit(line, rows, max_scroll),
-        anchor,
-    }
-}
-
-/// Rows to take off a hit's indices to count them from the bottom `frame`
-/// names; a hit computed after a push that `frame` predates shifts the
-/// other way. Unanchored on either side, the hit projects as reported.
-/// `None` for a hit from another generation: the lines it named are gone.
-pub(crate) fn hit_shift(hit: &SearchHitRecord, frame: Option<ViewportAnchor>) -> Option<i64> {
-    match hit.anchor.zip(frame) {
-        Some((at, frame)) => at.rows_until(frame),
-        None => Some(0),
-    }
-}
-
-/// Off-screen segments are dropped; n/N scrolls the viewport to bring one
-/// into view on demand.
-pub(crate) fn visible_hit_spans(
-    matches: &[SearchHitRecord],
-    current: Option<usize>,
-    frame: Option<ViewportAnchor>,
-    viewport: u32,
-    rows: u16,
-) -> Vec<SearchHitSpan> {
-    let mut spans = Vec::new();
-    for (idx, hit) in matches.iter().enumerate() {
-        let is_current = current == Some(idx);
-        let Some(shift) = hit_shift(hit, frame) else {
-            continue;
-        };
-        for seg in &hit.col_spans {
-            if seg.col_end <= seg.col_start {
-                continue;
-            }
-            let Some(row) = composed_row_for_line(seg.line_index - shift, viewport, rows) else {
-                continue;
-            };
-            spans.push(SearchHitSpan {
-                row,
-                col_start: seg.col_start,
-                col_end: seg.col_end,
-                is_current,
-            });
-        }
-    }
-    spans
-}
-
 /// The cell under a pointer, clamped to the grid as [`cell_at`] clamps.
 pub(crate) fn cell_for_position(
     position: PhysicalPosition<f64>,
@@ -1762,43 +1515,6 @@ pub(crate) fn cell_for_position(
 pub(crate) fn paste_refusal(len: usize) -> Option<String> {
     let cap = felis_client_core::protocol::limits::MAX_PASTE_BYTES;
     (len > cap).then(|| format!("paste refused: {len} bytes, over the {cap}-byte limit"))
-}
-
-/// The bar's state for a query the client itself refuses: `reason` shows
-/// where a daemon-side error would, and `stream` stays `None` because no
-/// stream was opened for it.
-pub(crate) fn refuse_search(search: &mut SearchUi, reason: String) {
-    search.matches.clear();
-    search.current = None;
-    search.streaming = false;
-    search.stream = None;
-    search.error = Some(reason);
-    search.mode = SearchUiMode::Active;
-}
-
-/// Single line, no newlines: the bar renderer paints chars left-to-right
-/// until the right edge clips.
-pub(crate) fn format_search_label(search: &SearchUi) -> String {
-    match search.mode {
-        SearchUiMode::Off => String::new(),
-        SearchUiMode::Composing => format!("find: {}_", search.query),
-        SearchUiMode::Active => {
-            if let Some(err) = search.error.as_deref() {
-                return format!("find: {}  error: {}", search.query, err);
-            }
-            let total = search.matches.len();
-            if search.streaming {
-                return format!("find: {}  ({}…)", search.query, total);
-            }
-            if total == 0 {
-                return format!("find: {}  no matches", search.query);
-            }
-            match search.current {
-                Some(i) => format!("find: {}  {}/{}", search.query, i + 1, total),
-                None => format!("find: {}  {} matches", search.query, total),
-            }
-        }
-    }
 }
 
 /// The window title carries the disconnected state because it is the

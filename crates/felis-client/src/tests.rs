@@ -44,4 +44,3 @@ mod ime;
 mod lifecycle;
 mod mouse;
 mod render_config;
-mod search;
