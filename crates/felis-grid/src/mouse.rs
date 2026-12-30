@@ -88,12 +88,6 @@ const fn button_code(button: Option<MouseButton>, action: MouseAction, mods: Inp
         Some(MouseButton::Button10) => 130,
         Some(MouseButton::Button11) => 131,
     };
-    // X10 marks release as low bits 11; the SGR encoder strips them
-    // again in favor of its trailing `m`. Wheel and high buttons omit
-    // the overload, as xterm does.
-    if matches!(action, MouseAction::Release) && cb < 64 {
-        cb |= 0b11;
-    }
     if matches!(action, MouseAction::Drag | MouseAction::Motion) {
         cb |= 32;
     }
@@ -110,11 +104,6 @@ const fn button_code(button: Option<MouseButton>, action: MouseAction, mods: Inp
 }
 
 fn encode_sgr(cb: u32, action: MouseAction, x: u16, y: u16) -> Vec<u8> {
-    let cb = if matches!(action, MouseAction::Release) && cb & 0b11 == 0b11 && cb < 64 {
-        cb & !0b11
-    } else {
-        cb
-    };
     let trailing = if matches!(action, MouseAction::Release) {
         b'm'
     } else {
@@ -132,6 +121,12 @@ fn encode_sgr(cb: u32, action: MouseAction, x: u16, y: u16) -> Vec<u8> {
 }
 
 fn encode_x10(cb: u32, event: MouseEvent) -> Vec<u8> {
+    // Wheel and high buttons omit the release overload, as xterm does.
+    let cb = if matches!(event.action, MouseAction::Release) && cb < 64 {
+        cb | 0b11
+    } else {
+        cb
+    };
     // Coordinates above 223 are unrepresentable in X10; clamped rather
     // than panicking on a stray legacy producer.
     let cb_byte = saturating_byte(cb + 0x20);
