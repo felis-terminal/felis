@@ -25,6 +25,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   the walk between them and the bar's text.
 - **Library**: `felis-client-core`'s `hyperlink::LinkGesture` decides when a Ctrl+click opens an OSC 8 link: only the
   target the last painted frame previewed.
+- **Library**: `felis-client-core`'s `image_shadow::image_needs_repaint` says which image messages can change the
+  screen, and `frame_clocks::CursorFacts::of` reads what the blink clock needs from a screen.
 
 ### Changed
 

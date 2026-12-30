@@ -36,7 +36,6 @@ pub(crate) fn wake(
         size,
     } = shown;
     let cursor = screen.cursor();
-    let on_screen = viewport == 0 && cursor.row < screen.rows() && cursor.col < screen.cols();
     // With no shader the trail clock would arm wake-ups for an animation
     // no pass draws.
     let post = renderer
@@ -53,11 +52,7 @@ pub(crate) fn wake(
         now,
         focused,
         reconnecting,
-        cursor: CursorFacts {
-            visible: cursor.visible,
-            on_screen,
-            program_blink: screen.cursor_blink(),
-        },
+        cursor: CursorFacts::of(screen, viewport),
         post,
         other_deadline,
     };

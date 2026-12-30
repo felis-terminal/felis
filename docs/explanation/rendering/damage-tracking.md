@@ -43,8 +43,9 @@ with the content they describe.
 ## Client repaint
 
 The client keeps a shadow screen that absorbs each `RowDelta`. Inbound grid traffic, cursor/selection changes, and image
-updates all set a sticky redraw flag, which the event loop turns into exactly one redraw request once it has drained its
-queue, collapsing a burst of messages into a single paint.
+updates that change what is drawn (not the bytes of a transfer still arriving) all set a sticky redraw flag, which the
+event loop turns into exactly one redraw request once it has drained its queue, collapsing a burst of messages into a
+single paint.
 
 The renderer keeps the cell instances of the previous frame in one fixed-size slot per row and rebuilds only the rows
 the shadow marked, plus the rows the cursor left and entered; an unused slot entry is a zero-sized quad, which
