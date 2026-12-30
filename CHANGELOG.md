@@ -63,6 +63,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
   question, as a key does.
 - **Search**: opening a new search while the last one is still running stops the old one, whose remaining hits used to
   be listed among the new query's.
+- **Mouse**: moving the pointer with no button held is no longer reported as a left drag to a program that tracks all
+  motion (`?1003`); on Windows the click that followed could be lost.
 
 ## [0.6.0] - 2026-12-29
 
