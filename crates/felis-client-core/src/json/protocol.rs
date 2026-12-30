@@ -461,8 +461,8 @@ json_dto! {
 pub enum AttachTarget {
     /// An existing session.
     Session(SessionId),
-    /// A session spawned for this stream, which the daemon removes
-    /// again if the stream cannot start.
+    /// A session spawned for this stream. It may outlive a stream that
+    /// ends before `attached`, unless the daemon refused the create.
     Create(SpawnArgsJson),
 }
 
@@ -492,7 +492,7 @@ impl schemars::JsonSchema for AttachTarget {
                     "required": ["session"],
                 },
                 {
-                    "description": "A session spawned for this stream, which the daemon removes again if the stream cannot start.",
+                    "description": "A session spawned for this stream. It may outlive a stream that ends before `attached`, unless the daemon refused the create.",
                     "type": "object",
                     "properties": { "create": create },
                     "required": ["create"],

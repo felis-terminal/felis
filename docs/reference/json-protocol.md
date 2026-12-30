@@ -53,7 +53,9 @@ The schema is one document per version; a subschema a minor added carries `x-fel
 | 1     | `notifications.kinds`; the `added`, `exited`, `removed`, `program_status`, `prompt_shown`, `command_finished` and `changed` items | sends no `kinds` and is sent no such item |
 
 The top-level key `host` on `request` and `open` is never named by any version: an embedder that routes one connection
-to several daemons may carry it there, and strips it before the message reaches a relay.
+to several daemons may carry it there, and strips it before the message reaches a relay. The top-level `type` `hosts` is
+reserved the same way, for such an embedder to tell its client which hosts it routes to: it handles the message before a
+relay or a `Ledger` sees it.
 
 ## Correlation and framing
 
@@ -111,9 +113,10 @@ order. `args` takes the daemon's spawn arguments, each key optional: `command`, 
 | `notifications` | `session` (optional filter), `kinds`                      | per `kinds`, with `lag`             | `Notify::Subscribe`          |
 
 An `attach` stream's first item is `attached` whichever way it opened, carrying the session row and `minor`, the daemon
-wire minor the stream speaks ([ipc.md](ipc.md) "Versioning"). A `create` whose stream cannot start leaves no session
-behind. The client sends input on the stream's id; ending the stream detaches. Input has no reply: a writer drops an
-input it refuses (malformed, past a wire limit, or newer than the daemon wire minor), and the stream goes on.
+wire minor the stream speaks ([ipc.md](ipc.md) "Versioning"). A `create` the daemon refuses leaves no session behind;
+one that ends `daemon_lost` or is canceled before `attached` may leave one. The client sends input on the stream's id;
+ending the stream detaches. Input has no reply: a writer drops an input it refuses (malformed, past a wire limit, or
+newer than the daemon wire minor), and the stream goes on.
 
 A `notifications` stream's `kinds` lists any of `notification`, `lifecycle`, `program_status`, `prompt` and `meta`;
 absent, it is `notification` alone; it is never `null`, and an empty list is `invalid_request`. Each kind's items are
@@ -167,16 +170,15 @@ counting the items already read. A `send` is canceled by dropping its request, w
   `Input::NextGridFrame`; over SSH the daemon pushes eagerly and the relay drops `next_grid_frame` ([ipc.md](ipc.md)
   "Input (kind = 1)"). The rehydrate burst is eager either way. Right after the attach the relay sends
   `Session::ConfigureTheme` with the embedder's theme, and the stream yields nothing before that frame is written; a
-  theme the daemon wire minor cannot carry ends it `unsupported`, and a theme write that fails ends it `daemon_lost`,
-  each in place of `attached`; a session it created stays. Output waits on the consumer: a consumer that stops reading
-  stops the relay's reads, and the daemon evicts a subscriber whose backlog passes its cap ([ipc.md](ipc.md)
-  "Backpressure"). Input does not wait on output, so it reaches the session while output is unread. `AttachInput::send`
-  refuses input past a wire limit or newer than the daemon wire minor before queueing it, so nothing it accepted is
-  dropped, and waits while the input it queued but has not written reaches what a window queues (`CLIENT_OUTGOING_CAP`).
-  Losing the connection ends the stream `daemon_lost` after the items already read off it; an eviction ends it `evicted`
-  and the session's exit `session_ended`. A switch of the window (`Ops::Switch`) ends it `moved`, naming the target
-  session, and a retarget to another daemon ends it `moved` without one; the relay does not follow either, and reopening
-  is the embedder's.
+  theme write that fails ends it `daemon_lost` in place of `attached`, and a session it created stays. Output waits on
+  the consumer: a consumer that stops reading stops the relay's reads, and the daemon evicts a subscriber whose backlog
+  passes its cap ([ipc.md](ipc.md) "Backpressure"). Input does not wait on output, so it reaches the session while
+  output is unread. `AttachInput::send` refuses input past a wire limit or newer than the daemon wire minor before
+  queueing it, so nothing it accepted is dropped, and waits while the input it queued but has not written reaches what a
+  window queues (`CLIENT_OUTGOING_CAP`). Losing the connection ends the stream `daemon_lost` after the items already
+  read off it; an eviction ends it `evicted` and the session's exit `session_ended`. A switch of the window
+  (`Ops::Switch`) ends it `moved`, naming the target session, and a retarget to another daemon ends it `moved` without
+  one; the relay does not follow either, and reopening is the embedder's.
 - **`search`, `capture`.** A consumer that falls past the stream's byte budget ends the stream `lagged`
   ([ipc.md](ipc.md) "A shared correlated connection"); the relay sets no item bound.
 - **`notifications`.** An item other than `notification` is a hint to re-read the session row with `list` or `info`, and
