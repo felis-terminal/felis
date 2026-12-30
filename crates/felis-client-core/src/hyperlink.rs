@@ -1,9 +1,15 @@
-//! `ActivationTarget`: the typed boundary an OSC 8 URI crosses before a
-//! platform launcher ever sees it (`docs/explanation/security-model.md`).
-//! Re-validates the allowlist and closes the bidi-control gap that passes
-//! the grid-side C0/DEL filter untouched.
+//! The typed boundary an OSC 8 URI crosses before a platform launcher sees
+//! it ([`ActivationTarget`]), and the gesture that opens one
+//! ([`LinkGesture`]). See `docs/explanation/security-model.md`.
+
+use std::sync::Arc;
 
 use felis_grid::LinkText;
+
+use crate::keymap::Modifiers;
+use crate::protocol::GridMsg;
+use crate::selection::GridPos;
+use crate::shadow::ShadowScreen;
 
 /// One of the four schemes REQ-910 allows. Kept distinct from the raw
 /// scheme string so a log line can carry the class without the URI.
@@ -149,6 +155,135 @@ const fn is_bidi_control(c: char) -> bool {
         '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
     )
 }
+
+/// The state outside the gesture that decides whether a link is armed.
+#[derive(Clone, Copy)]
+pub struct LinkContext<'a> {
+    pub shadow: &'a ShadowScreen,
+    /// The cell under the pointer; `None` while it is outside the grid.
+    pub cell: Option<GridPos>,
+    pub mods: Modifiers,
+    /// Whether a preview would get the row it is drawn on. While a search
+    /// bar, a confirmation or an IME composition holds it, nothing is armed.
+    pub preview_row_free: bool,
+}
+
+impl LinkContext<'_> {
+    fn target(self) -> Option<ActivationTarget> {
+        if !self.mods.control_key() || !self.preview_row_free {
+            return None;
+        }
+        match ActivationTarget::parse(url_at(self.shadow, self.cell?)?) {
+            Ok(target) => Some(target),
+            Err(rejection) => {
+                tracing::debug!(?rejection, "OSC 8 activation refused");
+                None
+            }
+        }
+    }
+}
+
+/// Opens an OSC 8 link on Ctrl+Left, and only one the user was shown
+/// (REQ-910). Call [`Self::hover`] whenever [`LinkContext`] may have
+/// changed and right before painting; bracket the paint with
+/// [`Self::begin_frame`] and [`Self::presented`].
+#[derive(Debug, Default)]
+pub struct LinkGesture {
+    hovered: Option<ActivationTarget>,
+    /// Kept apart from `hovered` because the preview's row changes owner
+    /// with no pointer or modifier event to re-arm on.
+    presented: Option<ActivationTarget>,
+    /// Compared by address: unique among frames and among windows.
+    frame: Arc<()>,
+}
+
+/// What one frame previews, from [`LinkGesture::begin_frame`].
+#[derive(Debug)]
+#[must_use = "a click opens nothing until the frame comes back as presented"]
+pub struct LinkPreview {
+    target: Option<ActivationTarget>,
+    frame: Arc<()>,
+}
+
+impl LinkPreview {
+    /// The target whose [`ActivationTarget::preview`] the frame draws.
+    #[must_use]
+    pub const fn target(&self) -> Option<&ActivationTarget> {
+        self.target.as_ref()
+    }
+}
+
+impl LinkGesture {
+    /// Whether the armed target changed, and with it the preview to paint
+    /// and the pointer's icon.
+    pub fn hover(&mut self, ctx: LinkContext<'_>) -> bool {
+        let target = ctx.target();
+        let changed = self.hovered != target;
+        self.hovered = target;
+        changed
+    }
+
+    /// Whether a click would open a link once its preview is on screen.
+    #[must_use]
+    pub const fn is_armed(&self) -> bool {
+        self.hovered.is_some()
+    }
+
+    /// Starts a frame. Nothing opens until its preview comes back to
+    /// [`Self::presented`].
+    pub fn begin_frame(&mut self) -> LinkPreview {
+        self.presented = None;
+        self.frame = Arc::new(());
+        LinkPreview {
+            target: self.hovered.clone(),
+            frame: Arc::clone(&self.frame),
+        }
+    }
+
+    /// The frame that drew `preview` reached the screen with every glyph
+    /// in place. Leave the call out for any other frame: a preview missing
+    /// its first characters reads as a different host. A superseded
+    /// frame, or another window's, is ignored.
+    pub fn presented(&mut self, preview: LinkPreview) {
+        if Arc::ptr_eq(&preview.frame, &self.frame) {
+            self.presented = preview.target;
+        }
+    }
+
+    /// The target a left press opens. `None` leaves the press to
+    /// [`Pointer`](crate::pointer::Pointer), so a refused link cannot
+    /// swallow the clicks of the program under it.
+    #[must_use]
+    pub fn pressed(&self, ctx: LinkContext<'_>) -> Option<ActivationTarget> {
+        ctx.target()
+            .filter(|target| self.presented.as_ref() == Some(target))
+    }
+}
+
+/// Whether applying `msg` can change what is under a stationary pointer,
+/// so a client can skip [`LinkGesture::hover`] for the rest.
+#[must_use]
+pub const fn moves_hover(msg: &GridMsg) -> bool {
+    matches!(
+        msg,
+        GridMsg::RowDelta { .. }
+            | GridMsg::Scrolled { .. }
+            | GridMsg::Hyperlink { .. }
+            | GridMsg::RehydrateBegin
+            | GridMsg::RehydrateEnd
+            | GridMsg::ViewportState { .. }
+            | GridMsg::Size { .. }
+            | GridMsg::PointerShape { .. }
+    )
+}
+
+fn url_at(shadow: &ShadowScreen, cell: GridPos) -> Option<&str> {
+    let id = shadow.screen().cell(cell.row, cell.col)?.link?;
+    shadow.hyperlink(id).map(|entry| entry.uri.as_str())
+}
+
+#[cfg(test)]
+mod gesture_tests;
 
 #[cfg(test)]
 mod tests {

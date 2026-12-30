@@ -5,16 +5,17 @@ use super::{
     ImageShadow, ImeInput, InputMsg, Instant, IpcAction, Keymap, Landing, Modifiers, MouseButton,
     MouseState, Offer, PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector,
     RegionToDaemonMsg, Renderer, SearchHitSpan, SearchOverlay, Selection, SessionInfo,
-    SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord, activation_target,
-    compose_window_title, config, configured_font_size_logical_px, font_features_differ,
-    font_settings_differ, font_stack_inputs_differ, info, keymap_adapter, launch_args,
-    live_font_size_differs, pointer_icon, preedit_from_ime, renderer_config_with,
-    reported_theme_differs, resolve_local_socket, resolve_post_chain, shader_events, warn,
+    SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord, compose_window_title,
+    config, configured_font_size_logical_px, font_features_differ, font_settings_differ,
+    font_stack_inputs_differ, info, keymap_adapter, launch_args, live_font_size_differs,
+    pointer_icon, preedit_from_ime, renderer_config_with, reported_theme_differs,
+    resolve_local_socket, resolve_post_chain, shader_events, warn,
 };
 use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
 use felis_client_core::confirm::{ConfirmDecision, PendingConfirm, decide_confirm_key};
 use felis_client_core::connector::{Carrier, RemoteSpawn, connect_carrier};
+use felis_client_core::hyperlink::LinkContext;
 use felis_client_core::key_input::key_input;
 use felis_client_core::pipe::write_region_file;
 use felis_client_core::pointer::{Pointer, PointerContext, PointerOutput, PointerRequest};
@@ -152,14 +153,12 @@ impl App {
     }
 
     pub(crate) fn update_mouse_cursor_icon(&mut self) {
-        let new_hover = self.hover_link_target();
         // `apply_pointer_icon` takes effect the moment `set_cursor`
         // returns; the wgpu-rendered preview bar only paints from
         // `on_redraw`, so a changed target has to ask for one.
-        if self.hover_target != new_hover {
+        if self.hover_link() {
             self.redraw.request();
         }
-        self.hover_target = new_hover;
         self.apply_pointer_icon();
     }
 
@@ -172,16 +171,13 @@ impl App {
         // (authoritative `GridMsg::Size` from daemons or resized mirrors),
         // arriving as grid messages rather than window events.
         self.resync_pointer_cell();
-        let new_hover = self.hover_link_target();
-        if self.hover_target == new_hover {
-            return;
+        if self.hover_link() {
+            self.apply_pointer_icon();
         }
-        self.hover_target = new_hover;
-        self.apply_pointer_icon();
     }
 
     fn apply_pointer_icon(&mut self) {
-        let icon = pointer_icon(&self.shadow, self.hover_target.is_some());
+        let icon = pointer_icon(&self.shadow, self.links.is_armed());
         // winit's Wayland backend dedupes nothing: every `set_cursor`
         // re-resolves the icon against the cursor theme and issues a
         // `wl_pointer.set_cursor` plus a surface attach/damage/commit. An
@@ -197,16 +193,24 @@ impl App {
         self.cursor_icon = Some(icon);
     }
 
-    /// The activation the pointer is over, if any: the one reading the
-    /// Pointer icon, the preview bar, and Ctrl+Click all share
-    /// (`hyperlink::activation_target`).
-    fn hover_link_target(&self) -> Option<ActivationTarget> {
-        activation_target(
-            &self.shadow,
-            self.pointer.cell(),
-            self.modifiers,
-            self.link_preview_row_free(),
-        )
+    fn hover_link(&mut self) -> bool {
+        let preview_row_free = self.link_preview_row_free();
+        self.links.hover(LinkContext {
+            shadow: &self.shadow,
+            cell: self.pointer.cell(),
+            mods: self.modifiers,
+            preview_row_free,
+        })
+    }
+
+    /// The link a left press at the pointer opens.
+    pub(crate) fn pressed_link(&self) -> Option<ActivationTarget> {
+        self.links.pressed(LinkContext {
+            shadow: &self.shadow,
+            cell: self.pointer.cell(),
+            mods: self.modifiers,
+            preview_row_free: self.link_preview_row_free(),
+        })
     }
 
     /// Whether the bottom row would go to a link preview, resolved with
@@ -214,7 +218,7 @@ impl App {
     /// (`felis_render_core::painter::bottom_bar_claim`). Asked with
     /// `link_preview_active = true` because the caller is deciding whether
     /// a preview may exist at all.
-    pub(crate) fn link_preview_row_free(&self) -> bool {
+    fn link_preview_row_free(&self) -> bool {
         let search_active = !self.search.label().is_empty();
         let confirm_active = self
             .pending_confirm
@@ -227,20 +231,6 @@ impl App {
             true,
         )
         .draw_link_preview()
-    }
-
-    /// Clipped to a width that leaves room for the grid's own columns;
-    /// the renderer clips again at the actual column count, so this cap
-    /// only bounds how many glyphs a hidden/narrow window rasterizes.
-    pub(crate) fn build_link_preview_overlay(
-        &self,
-    ) -> Option<felis_render_core::overlay::LinkPreviewOverlay> {
-        const PREVIEW_MAX_CHARS: usize = 120;
-        self.hover_target
-            .as_ref()
-            .map(|target| felis_render_core::overlay::LinkPreviewOverlay {
-                text: target.preview(PREVIEW_MAX_CHARS),
-            })
     }
 
     pub(crate) fn apply_ime_event(&mut self, ime: &ImeInput) {

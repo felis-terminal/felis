@@ -3,6 +3,7 @@
 use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
+    hyperlink::moves_hover,
     pointer::{ScreenView, WheelDelta},
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
@@ -13,15 +14,19 @@ use super::{
     ElementState, FontSource, FrameInput, GridMsg, ImageData, ImageId, ImageMsg, ImageSource, Ime,
     InputMsg, Instant, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, Outbox, PipeState,
     RenderError, Renderer, SessionHex, SurfaceError, SurfaceTarget, SwitchState, WindowEvent,
-    WindowId, activation_matches_preview, activation_target, apply_option_as_alt,
-    apply_window_backdrop, compose_window_title, daemon_closed_outcome, error,
-    grid_msg_moves_hover_target, ime_commit_text, info, input, map_button, mem, open_url, warn,
+    WindowId, apply_option_as_alt, apply_window_backdrop, compose_window_title,
+    daemon_closed_outcome, error, ime_commit_text, info, input, map_button, mem, open_url, warn,
     window_attributes,
 };
 use crate::frame_wake;
 use crate::option_compose;
 use crate::window_input::{ImeInput, KeyPress, WindowInput};
 use crate::winit_keys;
+use felis_render_core::overlay::LinkPreviewOverlay;
+
+/// The renderer clips again at the actual column count; this only bounds
+/// how many glyphs a narrow window rasterizes.
+const PREVIEW_MAX_CHARS: usize = 120;
 
 fn apply_renderer_effect(renderer: &mut Renderer, effect: RendererEffect) {
     match effect {
@@ -524,7 +529,7 @@ impl App {
                 // what is under a stationary pointer; the preview and
                 // Ctrl+Click must agree on the same target, so this can't
                 // wait for the next CursorMoved.
-                if grid_msg_moves_hover_target(&msg) {
+                if moves_hover(&msg) {
                     self.update_mouse_cursor_icon();
                 }
                 if let Some(write) = self.shadow.take_pending_clipboard_set() {
@@ -995,26 +1000,12 @@ impl App {
             self.fire_shader_event(&ShaderEvent::LeftPress);
         }
         self.update_post_mouse_state();
-        let Some(cell) = self.pointer.cell() else {
+        if self.pointer.cell().is_none() {
             return;
-        };
-        // Ctrl+Left on an armed OSC 8 cell opens the URL without program forwarding.
-        // Recomputed here rather than read from `hover_target` so the press acts on
-        // the cell it landed in rather than the last hovered cell.
+        }
         if pressed
             && button == MouseButton::Left
-            && let Some(target) = activation_target(
-                &self.shadow,
-                Some(cell),
-                self.modifiers,
-                self.link_preview_row_free(),
-            )
-            // What the last painted frame actually showed, not what the
-            // state says it would show: the bottom row can change owner
-            // with no pointer or modifier event behind it, and a press
-            // arriving before the freed row has been repainted would open
-            // a target no frame ever previewed.
-            && activation_matches_preview(self.presented_link_target.as_ref(), &target)
+            && let Some(target) = self.pressed_link()
         {
             if let Err(err) = open_url(&target) {
                 // No launcher started, so no other window takes focus:
@@ -1056,18 +1047,12 @@ impl App {
         // renderer caches the atlas slot for later frames.
         let dirty_ids = self.image_shadow.take_dirty_images();
         self.settle_hover_target_for_frame();
-        // Nothing is on screen until `render` returns; a frame that never
-        // reaches the compositor must not leave a target armed.
-        self.presented_link_target = None;
+        let previewed_link = self.links.begin_frame();
         let search_overlay = self.build_search_overlay();
         let confirm_overlay = self.build_confirm_overlay();
-        let link_preview_overlay = self.build_link_preview_overlay();
-        // The target this frame puts on screen, kept beside the overlay it
-        // was built from so the click gate compares against what was
-        // painted rather than against a hover read at press time.
-        let painted_target = link_preview_overlay
-            .as_ref()
-            .and_then(|_| self.hover_target.clone());
+        let link_preview_overlay = previewed_link.target().map(|target| LinkPreviewOverlay {
+            text: target.preview(PREVIEW_MAX_CHARS),
+        });
         // Borrowed this late: the overlay builders need `&self` as a whole.
         let (Some(window), Some(renderer), Some(surface)) = (
             self.window.as_ref(),
@@ -1142,12 +1127,9 @@ impl App {
         if glyphs_incomplete {
             self.redraw.request();
         }
-        // A frame that ran out of atlas may have dropped glyphs from the
-        // preview bar as readily as from the grid, and a target missing
-        // its first characters reads as a different host. Arm only on a
-        // frame that drew every glyph it was asked for.
+        // The glyphs an atlas-starved frame dropped may be the preview's.
         if painted && !glyphs_incomplete {
-            self.presented_link_target = painted_target;
+            self.links.presented(previewed_link);
         }
         // Whatever the present's outcome: the tree reads the shadow, not
         // the surface, and follows exactly the screens this gate paints.

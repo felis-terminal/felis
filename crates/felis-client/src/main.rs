@@ -106,13 +106,11 @@ mod winit_keys;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use event_sink::EventSink;
+use felis_client_core::hyperlink::LinkGesture;
 use felis_client_core::pointer::Pointer;
 use felis_client_core::search::Search;
 use felis_client_core::viewport::ViewportPosition;
-use hyperlink::{
-    activation_matches_preview, activation_target, grid_msg_moves_hover_target, open_url,
-    pointer_icon,
-};
+use hyperlink::{open_url, pointer_icon};
 use window_host::WindowHost;
 use window_input::ImeInput;
 
@@ -1266,17 +1264,8 @@ struct App {
     /// Has no place while the pointer is outside the window or the renderer
     /// has no cell metrics yet.
     pointer: Pointer,
-    /// The re-validated target under the pointer while Ctrl is held,
-    /// kept in lockstep with the cursor icon by `update_mouse_cursor_icon`
-    /// (`docs/explanation/security-model.md` "OSC 8 hyperlinks and OSC 7
-    /// CWD"); drives the Ctrl-hover preview bar.
-    hover_target: Option<ActivationTarget>,
-    /// The target the last frame that reached the compositor actually
-    /// previewed. Activation compares against this rather than against
-    /// `hover_target` alone: REQ-910 makes the preview part of the
-    /// gesture, and the bottom row changes owner (a search bar closing,
-    /// a composition ending) with no event of its own to re-arm on.
-    presented_link_target: Option<ActivationTarget>,
+    /// Hovered in lockstep with the cursor icon by `update_mouse_cursor_icon`.
+    links: LinkGesture,
     /// The icon last handed to `Window::set_cursor`, so a repeat is not
     /// re-issued; `None` until this window has received one. winit does
     /// not dedupe, and on Wayland each call is a theme lookup plus a
@@ -1452,8 +1441,7 @@ impl App {
             terminal_exit: None,
             exit_requested: false,
             pointer: Pointer::new(),
-            hover_target: None,
-            presented_link_target: None,
+            links: LinkGesture::default(),
             cursor_icon: None,
             clipboard: build_clipboard(&startup.clipboard_cfg),
             clipboard_cfg: startup.clipboard_cfg,
