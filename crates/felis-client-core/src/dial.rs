@@ -137,14 +137,20 @@ impl DialError {
     }
 }
 
-/// Why a window's reconnect ladder stopped. [`Self::Refused`] and
-/// [`Self::Exhausted`] are terminal: the window closes and names the
-/// remedy. [`Self::SessionGone`] is the fact `PushMsg::SessionExited`
-/// carries, so the window takes the exit ladder instead.
+/// What a window's reconnect ladder found.
+pub enum Redial {
+    Landed(Box<DialedConnection>),
+    /// The fact `PushMsg::SessionExited` carries, learned from what the
+    /// dial ran into. Not a [`ReconnectError`], whose every arm is a
+    /// failure to report: the program ended, as it does on a live
+    /// connection.
+    SessionGone(DialError),
+}
+
+/// Why a window's reconnect ladder stopped without an answer about the
+/// session. Terminal: the window closes and names the remedy.
 #[derive(Debug, Error)]
 pub enum ReconnectError {
-    #[error("the session is gone")]
-    SessionGone(#[source] DialError),
     #[error("the daemon refused this window")]
     Refused(#[source] DialError),
     #[error("no answer after {attempts} reconnect attempt(s)")]
@@ -159,7 +165,7 @@ async fn redial_session(
     carrier: Carrier,
     offer: Offer,
     id: u128,
-) -> Result<DialedConnection, ReconnectError> {
+) -> Result<Redial, ReconnectError> {
     let reconnector = Reconnector { carrier, offer };
     felis_transport::retry::retry_while(
         || async {
@@ -202,7 +208,10 @@ async fn redial_session(
         |err| !err.daemon_gone() && err.reconnect_retryable(),
     )
     .await
-    .map_err(|err| classify_reconnect(err.attempts, err.source))
+    .map_or_else(
+        |err| classify_reconnect(err.attempts, err.source),
+        |landed| Ok(Redial::Landed(Box::new(landed))),
+    )
 }
 
 /// A bound on one rung of the ladder: the policy only sums the sleeps
@@ -212,15 +221,14 @@ async fn redial_session(
 /// state at all.
 pub const RECONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[must_use]
-fn classify_reconnect(attempts: u32, source: DialError) -> ReconnectError {
+fn classify_reconnect(attempts: u32, source: DialError) -> Result<Redial, ReconnectError> {
     if source.target_vanished() || source.daemon_gone() {
-        return ReconnectError::SessionGone(source);
+        return Ok(Redial::SessionGone(source));
     }
     if source.reconnect_retryable() {
-        return ReconnectError::Exhausted { attempts, source };
+        return Err(ReconnectError::Exhausted { attempts, source });
     }
-    ReconnectError::Refused(source)
+    Err(ReconnectError::Refused(source))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,7 +295,7 @@ impl Reconnector {
     pub fn redial(
         &self,
         id: u128,
-    ) -> impl Future<Output = Result<DialedConnection, ReconnectError>> + Send + 'static {
+    ) -> impl Future<Output = Result<Redial, ReconnectError>> + Send + 'static {
         redial_session(self.carrier.clone(), self.offer, id)
     }
 
@@ -674,7 +682,7 @@ mod tests {
             );
             assert!(matches!(
                 classify_reconnect(2, err),
-                ReconnectError::SessionGone(_)
+                Ok(Redial::SessionGone(_))
             ));
         }
 
@@ -689,7 +697,7 @@ mod tests {
         assert!(!refused.reconnect_retryable());
         assert!(matches!(
             classify_reconnect(1, refused),
-            ReconnectError::Refused(_)
+            Err(ReconnectError::Refused(_))
         ));
 
         let carrier_down = DialError::Connect {
@@ -699,7 +707,7 @@ mod tests {
         assert!(carrier_down.reconnect_retryable());
         assert!(matches!(
             classify_reconnect(6, carrier_down),
-            ReconnectError::Exhausted { attempts: 6, .. }
+            Err(ReconnectError::Exhausted { attempts: 6, .. })
         ));
     }
 
@@ -715,7 +723,7 @@ mod tests {
             };
             assert!(cold.daemon_gone(), "{kind:?}");
             assert!(
-                matches!(classify_reconnect(1, cold), ReconnectError::SessionGone(_)),
+                matches!(classify_reconnect(1, cold), Ok(Redial::SessionGone(_))),
                 "{kind:?}"
             );
         }
@@ -766,7 +774,7 @@ mod tests {
         );
         assert!(matches!(
             classify_reconnect(1, no_binary),
-            ReconnectError::Refused(_)
+            Err(ReconnectError::Refused(_))
         ));
     }
 
@@ -827,18 +835,17 @@ mod tests {
 
         for socket in [absent.clone(), stale] {
             let started = std::time::Instant::now();
-            let err = redial_session(
+            let found = redial_session(
                 Carrier::Local(socket.clone().into()),
                 Offer::window(true),
                 0x7,
             )
-            .await
-            .err()
-            .expect("a dead daemon has no session to land on");
+            .await;
             assert!(
-                matches!(err, ReconnectError::SessionGone(_)),
-                "{}: {err}",
-                socket.display()
+                matches!(found, Ok(Redial::SessionGone(_))),
+                "{}: {:?}",
+                socket.display(),
+                found.err()
             );
             assert!(
                 started.elapsed() < Duration::from_secs(1),
@@ -869,13 +876,11 @@ mod tests {
             }
         });
 
-        let err = redial_session(Carrier::Local(path.into()), Offer::window(true), 0x7)
-            .await
-            .err()
-            .expect("a carrier that never answers cannot land");
+        let found = redial_session(Carrier::Local(path.into()), Offer::window(true), 0x7).await;
         assert!(
-            matches!(err, ReconnectError::Exhausted { attempts: 6, .. }),
-            "got: {err}"
+            matches!(found, Err(ReconnectError::Exhausted { attempts: 6, .. })),
+            "got: {:?}",
+            found.err()
         );
     }
 

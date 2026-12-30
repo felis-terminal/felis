@@ -815,20 +815,21 @@ impl App {
                 // handoff not this landing's to drop.
                 self.settle_handoff(crate::exit_ladder::carries_handoff(record));
             }
+            AppEvent::ReconnectFoundSessionGone { detail } => {
+                self.switch_state = SwitchState::Idle;
+                self.reconnecting = false;
+                // The carrier dropped before `SessionExited` could
+                // arrive and the re-dial learned the verdict instead;
+                // the window owes the user the same unwind either way.
+                warn!(%detail, "the reconnect found the session gone; taking the exit ladder");
+                self.trail.prune(&self.current_place());
+                if self.begin_exit_ladder("the reconnect found the session gone") {
+                    self.exit_requested = true;
+                }
+            }
             AppEvent::ReconnectFailed { reason, detail } => {
                 self.switch_state = SwitchState::Idle;
                 self.reconnecting = false;
-                let Some(reason) = reason else {
-                    // The carrier dropped before `SessionExited` could
-                    // arrive and the re-dial learned the verdict instead;
-                    // the window owes the user the same unwind either way.
-                    warn!(%detail, "the reconnect found the session gone; taking the exit ladder");
-                    self.trail.prune(&self.current_place());
-                    if self.begin_exit_ladder("the reconnect found the session gone") {
-                        self.exit_requested = true;
-                    }
-                    return;
-                };
                 error!(%detail, remedy = reason.remedy(), "{}", reason.headline());
                 // Read after the loop unwinds; the window closes either
                 // way, so the status is all that is left to say it with.

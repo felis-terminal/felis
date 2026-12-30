@@ -31,7 +31,7 @@ fn press(key: PressedKey, text: Option<&str>, mods: Modifiers) -> KeyPress {
     }
 }
 
-/// Pins `input::snaps_to_live` at the window: Cmd alone must not
+/// Pins `key_input`'s snap rule at the window: Cmd alone must not
 /// drop a scrolled-back view before Cmd+C can copy from it, and the
 /// next typed key must.
 #[test]
