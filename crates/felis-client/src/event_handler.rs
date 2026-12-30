@@ -4,6 +4,7 @@ use felis_client_core::protocol::{AttentionSource, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
     hyperlink::moves_hover,
+    image_shadow::image_needs_repaint,
     pointer::{ScreenView, WheelDelta},
     pull::RedrawTurn,
     renderer_effect::{RendererEffect, renderer_effect},
@@ -640,20 +641,7 @@ impl App {
                     );
                     return;
                 }
-                // Chunks and frame or region headers only build up a pixel buffer;
-                // redrawing per chunk would turn one multi-MiB transmission
-                // into N full frame encodes. A new-image header does
-                // repaint, since a same-id replacement hides the image from
-                // its start. ShowFrame is the animation tick.
-                let needs_redraw = !matches!(
-                    msg,
-                    ImageMsg::Chunk { .. }
-                        | ImageMsg::Header {
-                            target: felis_client_core::protocol::ImageTarget::Frame { .. }
-                                | felis_client_core::protocol::ImageTarget::Region { .. },
-                            ..
-                        }
-                );
+                let needs_redraw = image_needs_repaint(&msg);
                 // Producer-reported geometry, so a real-device session can
                 // verify yazi/mdcat pre-scale as expected.
                 match &msg {

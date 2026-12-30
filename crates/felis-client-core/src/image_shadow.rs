@@ -953,9 +953,46 @@ impl LayoutImages for ImageShadow {
     }
 }
 
+/// Whether applying `msg` can change what is drawn: a client that painted
+/// for every chunk would encode one frame each. A new image's header can,
+/// since a same-id replacement hides the image it replaces.
+#[must_use]
+pub const fn image_needs_repaint(msg: &ImageMsg) -> bool {
+    match msg {
+        ImageMsg::Chunk { .. }
+        | ImageMsg::Header {
+            target: ImageTarget::Frame { .. } | ImageTarget::Region { .. },
+            ..
+        } => false,
+        ImageMsg::Header {
+            target: ImageTarget::New { .. },
+            ..
+        }
+        | ImageMsg::Complete { .. }
+        | ImageMsg::Delete { .. }
+        | ImageMsg::Placement { .. }
+        | ImageMsg::PlacementRemoved { .. }
+        | ImageMsg::VirtualPlacement { .. }
+        | ImageMsg::PlacementsShifted { .. }
+        | ImageMsg::ShowFrame { .. } => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_image_repaints_at_its_ends_and_not_for_its_bytes() {
+        let bytes = ImageMsg::Chunk {
+            id: ImageId(1),
+            bytes: vec![0; 4].into(),
+        };
+        let complete = ImageMsg::Complete { id: ImageId(1) };
+        assert!(image_needs_repaint(&header(1, 4)));
+        assert!(!image_needs_repaint(&bytes));
+        assert!(image_needs_repaint(&complete));
+    }
 
     /// Most fixtures below are claims the mirror must admit, so a
     /// refusal is a test failure rather than something to thread

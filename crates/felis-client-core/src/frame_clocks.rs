@@ -6,6 +6,8 @@
 
 use std::time::Instant;
 
+use felis_grid::ScreenBuffer;
+
 use crate::cursor_blink::BlinkClock;
 use crate::cursor_trail::{TrailClock, TrailGeometry, TrailMetrics};
 use crate::pull::{PresentRetry, RedrawTurn};
@@ -32,6 +34,19 @@ pub struct CursorFacts {
     pub on_screen: bool,
     /// The program asked for a blinking cursor (`DECSCUSR`).
     pub program_blink: bool,
+}
+
+impl CursorFacts {
+    /// `viewport` is the rows `screen` is scrolled back.
+    #[must_use]
+    pub const fn of(screen: &ScreenBuffer, viewport: u32) -> Self {
+        let cursor = screen.cursor();
+        Self {
+            visible: cursor.visible,
+            on_screen: viewport == 0 && cursor.row < screen.rows() && cursor.col < screen.cols(),
+            program_blink: screen.cursor_blink(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,4 +153,16 @@ impl FrameClocks {
 #[must_use]
 pub const fn cursor_painted(cursor: CursorFacts, focused: bool, blink_visible: bool) -> bool {
     cursor.visible && focused && blink_visible && cursor.on_screen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scrolled_back_screen_has_no_cursor_on_it() {
+        let screen = ScreenBuffer::with_scrollback(2, 4, 0);
+        assert!(CursorFacts::of(&screen, 0).on_screen);
+        assert!(!CursorFacts::of(&screen, 1).on_screen);
+    }
 }
