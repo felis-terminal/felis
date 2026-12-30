@@ -43,6 +43,9 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ### Fixed
 
+- **Keyboard**: a program that asks for key releases no longer hears one for a key it was not told is down: one a
+  shortcut, the search bar or a confirmation bar took, or one pressed in another window or session.
+- **Keyboard**: on X11 and Windows, gaining focus no longer types the keys held at that moment.
 - **SSH**: a remote connection that `ssh` could not make names `ssh`'s exit status and the likely cause, a failed login
   or a host without `felis-daemon`, instead of only `early eof`.
 - **Library**: `felis-client-core`'s `Relay::open` returns a `notifications` stream only once the daemon has subscribed

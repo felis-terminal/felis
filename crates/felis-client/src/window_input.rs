@@ -8,6 +8,7 @@ use felis_client_core::pointer::WheelDelta;
 use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation, MouseButton};
 use felis_client_core::{Modifiers, NamedKey};
 use winit::dpi::PhysicalPosition;
+use winit::keyboard::PhysicalKey;
 
 pub(crate) enum WindowInput {
     Modifiers(Modifiers),
@@ -40,10 +41,16 @@ pub(crate) enum ImeInput {
 /// One key event after Option composition (`option_compose`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyPress {
+    /// Pairs a release with its press: `key` can differ between the two
+    /// when Shift is let go first.
+    pub(crate) physical: PhysicalKey,
     pub(crate) key: PressedKey,
     pub(crate) text: Option<String>,
     pub(crate) mods: Modifiers,
     pub(crate) kind: KeyEventKind,
+    /// Not a keystroke: X11 and Windows report the keys already held when
+    /// the window gains focus, and let go of them when it loses it.
+    pub(crate) synthetic: bool,
     pub(crate) location: KeyLocation,
     pub(crate) unshifted: Option<char>,
     pub(crate) base_layout: Option<char>,
@@ -61,10 +68,6 @@ pub(crate) enum PressedKey {
 }
 
 impl KeyPress {
-    pub(crate) fn is_press(&self) -> bool {
-        self.kind != KeyEventKind::Release
-    }
-
     /// The bytes it reaches the child as are the daemon's to decide,
     /// against the keyboard modes it owns (docs/explanation/input.md
     /// "Keyboard").

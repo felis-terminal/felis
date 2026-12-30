@@ -291,10 +291,12 @@ mod tests {
     #[test]
     fn a_key_event_carries_the_facts_the_daemon_encodes_from() {
         let event = KeyPress {
+            physical: PhysicalKey::Code(KeyCode::KeyA),
             key: pressed(&WinitKey::Character("a".into())),
             text: Some("a".into()),
             mods: Modifiers::CONTROL,
             kind: KeyEventKind::Press,
+            synthetic: false,
             location: location(WinitKeyLocation::Numpad),
             unshifted: Some('3'),
             base_layout: Some('3'),
@@ -346,10 +348,12 @@ mod tests {
 
     fn event(key: &WinitKey, text: Option<&str>, kind: KeyEventKind) -> KeyEvent {
         KeyPress {
+            physical: PhysicalKey::Code(KeyCode::KeyA),
             key: pressed(key),
             text: text.map(str::to_owned),
             mods: Modifiers::empty(),
             kind,
+            synthetic: false,
             location: KeyLocation::Standard,
             unshifted: None,
             base_layout: None,

@@ -1229,6 +1229,10 @@ impl App {
         // Dropping the ladder here is what restores its ring rung.
         self.exit_ladder = None;
         self.current_sequence = anchor.sequence;
+        if self.current_session_id != anchor.id {
+            // This session's program was told of none of the held keys.
+            self.program_keys.clear();
+        }
         self.current_session_id = anchor.id;
         // A retarget can cross carriers (local pulls, SSH eager-pushes).
         // The gate outlives the scheduler: the dead connection's last
@@ -1294,17 +1298,21 @@ impl App {
     /// The one path that coalesces: [`coalesce_key`] decides from the
     /// variant alone which queued frame a new one supersedes, and
     /// [`seals_key`] which queued slot this one closes behind it.
-    pub(crate) fn send_input(&self, msg: &InputMsg) {
+    ///
+    /// `false` when no connection took the message.
+    pub(crate) fn send_input(&self, msg: &InputMsg) -> bool {
         let Some(outgoing) = self.outgoing.as_ref() else {
-            return;
+            return false;
         };
         let sent = outgoing.send_input(msg);
-        if sent.is_ok() {
+        let taken = sent.is_ok();
+        if taken {
             let mut intent = self.viewport_intent.get();
             intent.note(msg);
             self.viewport_intent.set(intent);
         }
         self.report_send_failure(sent);
+        taken
     }
 
     /// At the live bottom both on screen and in every viewport request
@@ -1360,12 +1368,14 @@ impl App {
 
     /// The keystroke itself, for the daemon to encode against the
     /// keyboard modes it owns.
-    pub(crate) fn ferry_key(&self, event: felis_client_core::protocol::KeyEvent) {
+    ///
+    /// `false` when no connection took it.
+    pub(crate) fn ferry_key(&self, event: felis_client_core::protocol::KeyEvent) -> bool {
         let input = key_input(event, self.effective_minor);
         if input.snaps_to_live {
             self.snap_to_live();
         }
-        self.send_input(&input.message);
+        self.send_input(&input.message)
     }
 
     pub(crate) fn apply_scroll(&self, step: felis_client_core::action::ScrollStep) {

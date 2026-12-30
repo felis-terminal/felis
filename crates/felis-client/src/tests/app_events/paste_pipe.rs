@@ -21,10 +21,12 @@ fn a_paste_at_the_limit_is_admitted_and_one_past_it_names_its_size() {
 
 fn press(key: PressedKey, text: Option<&str>, mods: Modifiers) -> KeyPress {
     KeyPress {
+        physical: winit::keyboard::PhysicalKey::Code(winit::keyboard::KeyCode::KeyA),
         key,
         text: text.map(str::to_owned),
         mods,
         kind: felis_client_core::protocol::KeyEventKind::Press,
+        synthetic: false,
         location: felis_client_core::protocol::KeyLocation::Standard,
         unshifted: None,
         base_layout: None,
@@ -96,6 +98,96 @@ fn a_key_an_older_daemon_cannot_name_goes_out_as_other() {
     let mut expected = menu.to_wire();
     expected.key = felis_client_core::protocol::Key::Other;
     assert_eq!(harness.sent(), vec![input_frame(&InputMsg::Key(expected))]);
+}
+
+fn released(press: &KeyPress) -> KeyPress {
+    KeyPress {
+        text: None,
+        kind: felis_client_core::protocol::KeyEventKind::Release,
+        ..press.clone()
+    }
+}
+
+#[test]
+fn the_program_hears_no_release_of_a_key_the_window_took() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    harness.app.effective_minor = felis_protocol::preface::PROTOCOL_MINOR;
+    let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+    let find = press(PressedKey::Character("F".into()), None, ctrl_shift);
+    let letter = press(
+        PressedKey::Character("x".into()),
+        Some("x"),
+        Modifiers::empty(),
+    );
+    let escape = press(
+        PressedKey::Named(felis_client_core::NamedKey::Escape),
+        None,
+        Modifiers::empty(),
+    );
+    // The chord's Shift goes up before its letter does.
+    let find_up = KeyPress {
+        key: PressedKey::Character("f".into()),
+        mods: Modifiers::empty(),
+        ..released(&find)
+    };
+    for (down, up) in [
+        (find, find_up),
+        (letter.clone(), released(&letter)),
+        (escape.clone(), released(&escape)),
+    ] {
+        harness.app.on_window_input(WindowInput::Key(down));
+        harness.sent();
+        harness.app.on_window_input(WindowInput::Key(up));
+        assert_eq!(harness.sent(), vec![]);
+    }
+
+    harness
+        .app
+        .on_window_input(WindowInput::Key(letter.clone()));
+    let up = released(&letter);
+    harness.app.on_window_input(WindowInput::Key(up.clone()));
+    assert_eq!(
+        harness.sent(),
+        [letter, up]
+            .map(|key| input_frame(&InputMsg::Key(key.to_wire())))
+            .to_vec(),
+    );
+}
+
+#[test]
+fn a_held_key_stays_with_whoever_took_its_press() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    harness.app.effective_minor = felis_protocol::preface::PROTOCOL_MINOR;
+    let letter = press(
+        PressedKey::Character("x".into()),
+        Some("x"),
+        Modifiers::empty(),
+    );
+    let repeat = KeyPress {
+        kind: felis_client_core::protocol::KeyEventKind::Repeat,
+        ..letter.clone()
+    };
+    let up = released(&letter);
+    let forwarded = |key: &KeyPress| vec![input_frame(&InputMsg::Key(key.to_wire()))];
+    let key = |harness: &mut AppHarness, key: &KeyPress| {
+        harness.app.on_window_input(WindowInput::Key(key.clone()));
+        harness.sent()
+    };
+
+    assert_eq!(key(&mut harness, &letter), forwarded(&letter));
+    harness.app.ferry_paste(b"ls\n");
+    assert_eq!(key(&mut harness, &repeat), vec![], "the bar took it");
+    assert_eq!(key(&mut harness, &up), forwarded(&up));
+
+    harness.app.ferry_paste(b"ls\n");
+    assert_eq!(key(&mut harness, &letter), vec![], "it closed the bar");
+    assert_eq!(key(&mut harness, &repeat), vec![]);
+    harness.app.on_window_input(WindowInput::Focused(false));
+    harness.app.on_window_input(WindowInput::Focused(true));
+    harness.sent();
+    assert_eq!(key(&mut harness, &up), vec![]);
 }
 
 /// Pins the confirmation bar's key contract (docs/explanation/input.md

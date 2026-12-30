@@ -249,5 +249,7 @@ fn input_frame(msg: &InputMsg) -> felis_transport::CheckedFrame {
 }
 
 mod announce;
+#[cfg(unix)]
+mod key_ownership;
 mod paste_pipe;
 mod switch;
