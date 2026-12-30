@@ -138,8 +138,10 @@ when the session ends before its mark.
 `Relay::connect` dials the daemon's carrier and, given `RelayConfig::local_spawn`, starts a local daemon on a cold
 socket as a window launch does ([cli.md](cli.md#auto-spawning) "Auto-spawning"); `Relay::request` answers one request,
 and `Relay::open` opens one stream, which yields its items and `lag` messages and then its terminal, repeated on every
-later read. The embedder picks the ids, runs the `Ledger`, and owns the transport, the handshake and any host routing.
-Each request and stream rides one daemon connection:
+later read. A failed `Relay::connect` converts to the `error` to answer a client with, as the dial of a stream does:
+`daemon_lost` for a connection that failed or dropped, `refused` for a daemon on another protocol major, and `internal`
+for an `ssh` or daemon program that would not start. The embedder picks the ids, runs the `Ledger`, and owns the
+transport, the handshake and any host routing. Each request and stream rides one daemon connection:
 
 | Operation                                                    | Daemon connection                                                    |
 | ------------------------------------------------------------ | -------------------------------------------------------------------- |

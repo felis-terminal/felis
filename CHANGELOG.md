@@ -14,6 +14,8 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 - **Library**: `felis-client-core`'s `key_input` turns a keystroke into the message the daemon admits and says whether
   it returns a scrolled-back view to the live screen; `viewport::scroll_request` does the same for a scroll.
+- **Library**: `felis-client-core`'s `json::ErrorObject` converts from `ConnectError` and `SpawnConnectError`, so an
+  embedder answers its client for a failed `Relay::connect` as the relay does for a stream's own dial.
 
 ### Changed
 
@@ -23,6 +25,11 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 ### Removed
 
 - **Library**: `felis-client-core::viewport::step_request`; use `scroll_request`.
+
+### Fixed
+
+- **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
+  and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
 
 ## [0.6.0] - 2026-12-29
 

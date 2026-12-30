@@ -157,7 +157,10 @@ impl Relay {
         let ops = &self.host.ops;
         Ok(match request {
             Request::List => {
-                let roster = ops.list_sessions().await.map_err(|e| connect_error(&e))?;
+                let roster = ops
+                    .list_sessions()
+                    .await
+                    .map_err(|e| ErrorObject::from(&e))?;
                 OpResult::List {
                     sessions: roster
                         .iter()
@@ -169,7 +172,7 @@ impl Relay {
                 let outcome = ops
                     .session_info(session_id_hex(session.0))
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 OpResult::Info {
                     session: Box::new(outcome.try_into()?),
                 }
@@ -178,7 +181,7 @@ impl Relay {
                 let info = ops
                     .spawn_session(args.into())
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 OpResult::Create {
                     session: Box::new(self.row(&info).await),
                 }
@@ -187,7 +190,7 @@ impl Relay {
                 let resolved = ops
                     .destroy_session(session_id_hex(session.0))
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 OpResult::Kill(SessionRef::new(SessionId::try_from(resolved)?.0))
             }
             Request::Tag {
@@ -198,7 +201,7 @@ impl Relay {
                 let (resolved, tags, denied) = ops
                     .set_tags(session_id_hex(session.0), add, remove)
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 let id = SessionId::try_from(resolved)?;
                 if let Some(reason) = denied {
                     return Err(ErrorObject::new(ErrorKind::InvalidRequest, reason));
@@ -214,7 +217,7 @@ impl Relay {
                 let outcome = conn
                     .send_steps(session_id_hex(session.0), steps)
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 OpResult::Send(SessionRef::new(SessionId::try_from(outcome)?.0))
             }
         })
@@ -248,7 +251,7 @@ impl Relay {
                         source.into(),
                     )
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 Ok(RelayStream::new(Source::Search(items)))
             }
             Open::Capture {
@@ -260,7 +263,7 @@ impl Relay {
                 let items = ops
                     .capture(session.0, source.into(), ansi, max_rows)
                     .await
-                    .map_err(|e| connect_error(&e))?;
+                    .map_err(|e| ErrorObject::from(&e))?;
                 Ok(RelayStream::new(Source::Capture {
                     items,
                     exit_code: None,
@@ -276,7 +279,7 @@ impl Relay {
         let config = &self.host.config;
         connect_carrier(config.carrier.clone(), offer, config.remote_spawn)
             .await
-            .map_err(|e| connect_error(&e))
+            .map_err(|e| ErrorObject::from(&e))
     }
 
     /// `info` with the short id the daemon shortens against its pool,
@@ -298,7 +301,7 @@ impl Relay {
             AttachTarget::Session(id) => conn.attach(id.0, AttachIntent::Deliberate).await,
             AttachTarget::Create(args) => conn.create_with(args.into()).await,
         }
-        .map_err(|e| connect_error(&e))?;
+        .map_err(|e| ErrorObject::from(&e))?;
         // Nothing past the ack awaits before the stream is handed out:
         // a create canceled there would leave a session whose id its
         // caller never learns, past the point the daemon rolls back.
@@ -337,7 +340,7 @@ impl Relay {
         let stream = conn
             .open_send_and_wait(session_id_hex(session.0), steps)
             .await
-            .map_err(|e| connect_error(&e))?;
+            .map_err(|e| ErrorObject::from(&e))?;
         let (items_tx, items) = mpsc::channel(2);
         let mut relay_stream = RelayStream::new(Source::Channel(items));
         relay_stream
@@ -357,11 +360,11 @@ impl Relay {
             .dial(Offer::observer())
             .await?
             .into_correlated(DEFAULT_STREAM_BUFFER)
-            .map_err(|e| connect_error(&e))?;
+            .map_err(|e| ErrorObject::from(&e))?;
         let items = observer
             .subscribe_observer(session.map(|id| session_id_hex(id.0)), kinds)
             .await
-            .map_err(|e| connect_error(&e))?;
+            .map_err(|e| ErrorObject::from(&e))?;
         let queue = Arc::new(Lossy::new(DEFAULT_STREAM_BUFFER));
         let mut stream = RelayStream::new(Source::Lossy(Arc::clone(&queue)));
         stream.tasks.spawn(forward_notifications(items, queue));
@@ -707,7 +710,7 @@ async fn run_attach<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
             minor,
             session: Box::new(row.await),
         }),
-        Err(err) => Out::Error(connect_error(&err.into())),
+        Err(err) => Out::Error(ErrorObject::from(&ConnectError::from(err))),
     };
     if deliver(&items, first).await {
         tokio::join!(
@@ -820,7 +823,7 @@ async fn forward_wait(mut conn: CarrierConnection, stream: StreamId, items: mpsc
                 None => continue,
             },
             Ok(None) => Out::Error(lost("the daemon closed the connection")),
-            Err(err) => Out::Error(connect_error(&err)),
+            Err(err) => Out::Error(ErrorObject::from(&err)),
         };
         if !deliver(&items, out).await {
             return;
@@ -919,42 +922,63 @@ fn closed_error(closed: &Closed) -> ErrorObject {
 }
 
 /// Exhaustive, so a new failure does not inherit a kind by default.
-fn connect_error(err: &ConnectError) -> ErrorObject {
-    let kind = match err {
-        ConnectError::AttachFailed { reason, .. } => {
-            felis_protocol::messages::AttachRefusal::Attach(*reason).into()
+impl From<&ConnectError> for ErrorObject {
+    fn from(err: &ConnectError) -> Self {
+        let kind = match err {
+            ConnectError::AttachFailed { reason, .. } => {
+                felis_protocol::messages::AttachRefusal::Attach(*reason).into()
+            }
+            ConnectError::CreateFailed { reason, .. } => (*reason).into(),
+            ConnectError::StreamRefused { reason, .. } => (*reason).into(),
+            ConnectError::Refused { reason, detail } => return refused(*reason, detail.clone()),
+            ConnectError::ConnectionEnded(closed) => return closed_error(closed),
+            ConnectError::MinorTooOld { .. }
+            | ConnectError::Transport(TransportError::MinorTooOld { .. }) => ErrorKind::Unsupported,
+            ConnectError::InvalidSessionPrefix { .. }
+            | ConnectError::Transport(
+                TransportError::Wire(_) | TransportError::Frame(FrameError::BodyTooLarge { .. }),
+            ) => ErrorKind::InvalidRequest,
+            ConnectError::Connect(_)
+            | ConnectError::Transport(
+                TransportError::Io(_) | TransportError::UnexpectedEof { .. },
+            )
+            | ConnectError::Preface(felis_transport::PrefaceExchangeError::Io(_))
+            | ConnectError::EofBeforeWelcome
+            | ConnectError::EofMidAttach
+            | ConnectError::SendLost => ErrorKind::DaemonLost,
+            // Not `daemon_lost`: the daemon answered, and a client that
+            // reopened would get the same answer forever.
+            ConnectError::MajorMismatch { .. } | ConnectError::UnknownPrefaceStatus { .. } => {
+                ErrorKind::Refused
+            }
+            // `Io` is only an `ssh` child that would not start.
+            ConnectError::Io(_)
+            | ConnectError::Transport(
+                TransportError::Frame(_) | TransportError::Correlation { .. },
+            )
+            | ConnectError::Preface(_)
+            | ConnectError::Codec(_)
+            | ConnectError::UnexpectedKind { .. }
+            | ConnectError::NotWelcome
+            | ConnectError::AcceptedUnofferedMajor { .. }
+            | ConnectError::NotSessionAttached
+            | ConnectError::InadmissibleRefusal { .. }
+            | ConnectError::Abandoned
+            | ConnectError::Driver(_) => ErrorKind::Internal,
+        };
+        Self::new(kind, err.to_string())
+    }
+}
+
+/// What an embedder answers a client with when [`Relay::connect`]
+/// fails.
+impl From<&SpawnConnectError> for ErrorObject {
+    fn from(err: &SpawnConnectError) -> Self {
+        match err {
+            SpawnConnectError::Spawn { .. } => internal(err),
+            SpawnConnectError::Connect(err) | SpawnConnectError::Spawned(err) => err.into(),
         }
-        ConnectError::CreateFailed { reason, .. } => (*reason).into(),
-        ConnectError::StreamRefused { reason, .. } => (*reason).into(),
-        ConnectError::Refused { reason, detail } => return refused(*reason, detail.clone()),
-        ConnectError::ConnectionEnded(closed) => return closed_error(closed),
-        ConnectError::MinorTooOld { .. }
-        | ConnectError::Transport(TransportError::MinorTooOld { .. }) => ErrorKind::Unsupported,
-        ConnectError::InvalidSessionPrefix { .. }
-        | ConnectError::Transport(
-            TransportError::Wire(_) | TransportError::Frame(FrameError::BodyTooLarge { .. }),
-        ) => ErrorKind::InvalidRequest,
-        ConnectError::Io(_)
-        | ConnectError::Connect(_)
-        | ConnectError::Transport(TransportError::Io(_) | TransportError::UnexpectedEof { .. })
-        | ConnectError::Preface(felis_transport::PrefaceExchangeError::Io(_))
-        | ConnectError::EofBeforeWelcome
-        | ConnectError::EofMidAttach
-        | ConnectError::SendLost => ErrorKind::DaemonLost,
-        ConnectError::Transport(TransportError::Frame(_) | TransportError::Correlation { .. })
-        | ConnectError::Preface(_)
-        | ConnectError::Codec(_)
-        | ConnectError::UnexpectedKind { .. }
-        | ConnectError::NotWelcome
-        | ConnectError::MajorMismatch { .. }
-        | ConnectError::UnknownPrefaceStatus { .. }
-        | ConnectError::AcceptedUnofferedMajor { .. }
-        | ConnectError::NotSessionAttached
-        | ConnectError::InadmissibleRefusal { .. }
-        | ConnectError::Abandoned
-        | ConnectError::Driver(_) => ErrorKind::Internal,
-    };
-    ErrorObject::new(kind, err.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -966,6 +990,70 @@ mod tests {
     use tokio::io::{DuplexStream, duplex};
 
     use super::*;
+
+    #[test]
+    fn only_a_dial_that_may_answer_later_fails_daemon_lost() {
+        let io = |kind| std::io::Error::from(kind);
+        let kind = |err: SpawnConnectError| ErrorObject::from(&err).kind;
+        let skewed = || ConnectError::MajorMismatch {
+            client_major: 1,
+            daemon_min: 2,
+            daemon_max: 2,
+        };
+
+        assert_eq!(
+            kind(ConnectError::Connect(io(std::io::ErrorKind::NotFound)).into()),
+            ErrorKind::DaemonLost
+        );
+        assert_eq!(
+            kind(SpawnConnectError::Spawned(ConnectError::EofBeforeWelcome)),
+            ErrorKind::DaemonLost
+        );
+
+        assert_eq!(kind(skewed().into()), ErrorKind::Refused);
+        assert_eq!(
+            kind(SpawnConnectError::Spawned(skewed())),
+            ErrorKind::Refused
+        );
+        assert_eq!(
+            kind(
+                ConnectError::UnknownPrefaceStatus {
+                    status: 9,
+                    words: [0, 0],
+                    client_major: 1,
+                }
+                .into()
+            ),
+            ErrorKind::Refused
+        );
+
+        assert_eq!(
+            kind(ConnectError::Io(io(std::io::ErrorKind::NotFound)).into()),
+            ErrorKind::Internal,
+            "an `ssh` that is not installed"
+        );
+        assert_eq!(
+            kind(SpawnConnectError::Spawn {
+                program: "felis-daemon".to_owned(),
+                source: io(std::io::ErrorKind::NotFound),
+            }),
+            ErrorKind::Internal
+        );
+    }
+
+    #[test]
+    fn a_failed_dial_says_why_in_its_message() {
+        let err = SpawnConnectError::Spawned(ConnectError::MajorMismatch {
+            client_major: 1,
+            daemon_min: 2,
+            daemon_max: 3,
+        });
+        let message = ErrorObject::from(&err).message;
+        assert!(
+            message.contains("client speaks 1, daemon serves 2-3"),
+            "{message}"
+        );
+    }
 
     fn row() -> SessionRow {
         serde_json::from_value(serde_json::json!({
