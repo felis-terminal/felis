@@ -356,27 +356,20 @@ fn every_terminal_reconnect_state_names_a_remedy() {
     assert_eq!(ExitReason::RetriesExhausted.code().get(), 2);
 }
 
-/// A session that ended is not a terminal state: the window unwinds
-/// its trail, and a spent ladder closes on `0` like any shell exit.
 #[test]
-fn only_a_connection_the_window_cannot_use_ends_it() {
+fn a_reconnect_failure_closes_the_window_with_its_own_reason() {
     let eof = || DialError::Create(felis_client_core::ConnectError::EofBeforeWelcome);
-    let gone = felis_client_core::ReconnectError::SessionGone(eof());
-    assert_eq!(ExitReason::from_reconnect(&gone), None);
-
-    let refused = felis_client_core::ReconnectError::Refused(eof());
     assert_eq!(
-        ExitReason::from_reconnect(&refused),
-        Some(ExitReason::Refused)
+        ExitReason::from_reconnect(&felis_client_core::ReconnectError::Refused(eof())),
+        ExitReason::Refused
     );
-
     let spent = felis_client_core::ReconnectError::Exhausted {
         attempts: 6,
         source: eof(),
     };
     assert_eq!(
         ExitReason::from_reconnect(&spent),
-        Some(ExitReason::RetriesExhausted)
+        ExitReason::RetriesExhausted
     );
 }
 

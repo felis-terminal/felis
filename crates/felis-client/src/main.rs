@@ -176,12 +176,15 @@ enum AppEvent {
         retargeted: Option<Reconnector>,
         record: TrailRecord,
     },
-    /// The reconnect ladder is spent or the daemon stated a verdict a
-    /// later attempt cannot change. `None` is the one verdict that is
-    /// not terminal: the session ended, so the window takes the exit
+    /// Not terminal: the session ended, so the window takes the exit
     /// ladder instead of closing.
+    ReconnectFoundSessionGone {
+        detail: String,
+    },
+    /// The reconnect ladder is spent or the daemon stated a verdict a
+    /// later attempt cannot change.
     ReconnectFailed {
-        reason: Option<ExitReason>,
+        reason: ExitReason,
         detail: String,
     },
     /// The App stays attached to its current session and clears the
@@ -1564,14 +1567,10 @@ impl ExitReason {
         }
     }
 
-    /// `None` for [`felis_client_core::ReconnectError::SessionGone`]:
-    /// learning the session ended is the same fact `SessionExited`
-    /// carries, so the window unwinds rather than closing on a verdict.
-    const fn from_reconnect(err: &felis_client_core::ReconnectError) -> Option<Self> {
+    const fn from_reconnect(err: &felis_client_core::ReconnectError) -> Self {
         match err {
-            felis_client_core::ReconnectError::SessionGone(_) => None,
-            felis_client_core::ReconnectError::Refused(_) => Some(Self::Refused),
-            felis_client_core::ReconnectError::Exhausted { .. } => Some(Self::RetriesExhausted),
+            felis_client_core::ReconnectError::Refused(_) => Self::Refused,
+            felis_client_core::ReconnectError::Exhausted { .. } => Self::RetriesExhausted,
         }
     }
 }

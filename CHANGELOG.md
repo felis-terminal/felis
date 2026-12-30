@@ -10,6 +10,11 @@ gate" requires, and what has landed on `main` since the last tag accrues under U
 
 ## [Unreleased]
 
+### Changed
+
+- **Library**: `felis-client-core`'s `Reconnector::redial` returns a `Redial`, with a session that ended meanwhile as
+  `Redial::SessionGone` instead of the removed `ReconnectError::SessionGone`.
+
 ## [0.6.0] - 2026-12-29
 
 Keys are encoded as the Kitty keyboard spec specifies, so several combinations send different bytes than before (see

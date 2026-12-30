@@ -239,6 +239,33 @@ fn a_shell_exit_during_a_switch_waits_for_the_landing_then_unwinds_to_a_close() 
     assert!(harness.app.exit_requested);
 }
 
+/// The connection dropped before `SessionExited` could arrive, so only
+/// the redial learns the session ended: the window unwinds as for any
+/// exit and closes without a failure status.
+#[test]
+fn a_reconnect_that_finds_the_session_gone_unwinds_like_a_shell_exit() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    harness.app.begin_reconnect();
+
+    let found = harness.next_posted();
+    assert!(matches!(found, AppEvent::ReconnectFoundSessionGone { .. }));
+    harness.app.on_app_event(found);
+    assert!(!harness.app.reconnecting);
+    assert!(harness.app.exit_ladder.is_some());
+
+    for _ in 0..8 {
+        if harness.app.exit_requested {
+            break;
+        }
+        let failed = harness.next_posted();
+        assert!(matches!(failed, AppEvent::SessionSwitchFailed { .. }));
+        harness.app.on_app_event(failed);
+    }
+    assert!(harness.app.exit_requested);
+    assert_eq!(harness.app.terminal_exit, None);
+}
+
 /// A refusal nobody cleared would leave the pending-switch slot armed,
 /// and every later chord queued behind it for the rest of the
 /// connection; one stamped by another connection is not this fetch's.

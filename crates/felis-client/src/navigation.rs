@@ -10,11 +10,11 @@ use crate::app_methods::window_title_for;
 use crate::exit_ladder::{ExitAnchor, ExitLadder, Place, Rung};
 use crate::switch_intent::{Fetch, Resolved};
 use anyhow::Result;
-use felis_client_core::AttachIntent;
 use felis_client_core::ROSTER_FETCH_TIMEOUT;
 use felis_client_core::protocol::OpsToDaemonMsg;
 use felis_client_core::protocol::{RequestId, RetargetLanding, RetargetTarget};
 use felis_client_core::roster::RingKey;
+use felis_client_core::{AttachIntent, Redial};
 use std::future::Future;
 use std::time::Duration;
 
@@ -91,7 +91,12 @@ impl App {
         let events = self.events.clone();
         self.runtime.spawn(async move {
             let event = match redial.await {
-                Ok(dialed) => switch_ready_event(dialed, None, TrailRecord::Reconnect),
+                Ok(Redial::Landed(dialed)) => {
+                    switch_ready_event(*dialed, None, TrailRecord::Reconnect)
+                }
+                Ok(Redial::SessionGone(err)) => AppEvent::ReconnectFoundSessionGone {
+                    detail: format!("{:#}", anyhow::Error::new(err)),
+                },
                 Err(err) => AppEvent::ReconnectFailed {
                     reason: crate::ExitReason::from_reconnect(&err),
                     detail: format!("{:#}", anyhow::Error::new(err)),

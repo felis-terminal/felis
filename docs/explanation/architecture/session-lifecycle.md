@@ -442,9 +442,9 @@ exactly one shell (principle 1), never zero. That search is the **exit ladder**:
 
 `SessionExited` still goes to the `Window` subscribers `Reattach` does; a scripted `Ops` attach has no window to move,
 and the channel close it sees already ends the verb. A carrier drop that the reconnect ladder resolves to
-`ReconnectError::SessionGone` ("Transport loss" below) enters this same exit ladder instead of closing: the shell is
-confirmed gone, so the window looks for somewhere else to land exactly as it would on a direct `SessionExited`. A
-protocol or auth refusal, or exhausted transport retries, stay terminal.
+`Redial::SessionGone` ("Transport loss" below) enters this same exit ladder instead of closing: the shell is confirmed
+gone, so the window looks for somewhere else to land exactly as it would on a direct `SessionExited`. A protocol or auth
+refusal, or exhausted transport retries, stay terminal.
 
 Ordering is what the ending owes the user, not a final paint. The owner task pushes `SessionExited` _behind_ the grid
 events already queued and the pump flushes in order, so the shadow holds the shell's last screen by the time the client
