@@ -133,6 +133,25 @@ impl RelayChild {
     pub(super) fn release(mut self) {
         self.0.take();
     }
+
+    /// The exit follows the EOF it caused by a moment, and a child that
+    /// closed its stdout but lives on must not hold the dial.
+    async fn explain(&mut self, err: ConnectError) -> ConnectError {
+        const EXIT_GRACE: Duration = Duration::from_secs(1);
+        if !matches!(
+            err,
+            ConnectError::Preface(felis_transport::PrefaceExchangeError::Io(_))
+        ) {
+            return err;
+        }
+        let Some(child) = &mut self.0 else {
+            return err;
+        };
+        match tokio::time::timeout(EXIT_GRACE, child.wait()).await {
+            Ok(Ok(status)) if !status.success() => ConnectError::SshExited { status },
+            _ => err,
+        }
+    }
 }
 
 impl Drop for RelayChild {
@@ -168,10 +187,22 @@ pub(super) async fn connect_relay_armed(
     cmd: Command,
     offer: Offer,
 ) -> Result<CarrierConnection, ConnectError> {
-    let (read_half, write_half, relay) = open_stdio_command(cmd)?;
-    let mut conn = handshake_over(read_half, write_half, offer).await?;
+    let (read_half, write_half, mut relay) = open_stdio_command(cmd)?;
+    let mut conn = handshake_over_relay(read_half, write_half, offer, &mut relay).await?;
     conn.relay = Some(relay);
     Ok(conn)
+}
+
+async fn handshake_over_relay(
+    read_half: CarrierReader,
+    write_half: CarrierWriter,
+    offer: Offer,
+    relay: &mut RelayChild,
+) -> Result<CarrierConnection, ConnectError> {
+    match handshake_over(read_half, write_half, offer).await {
+        Ok(conn) => Ok(conn),
+        Err(err) => Err(relay.explain(err).await),
+    }
 }
 
 /// The preface runs before a [`FrameReader`] exists: the reader's
@@ -453,8 +484,14 @@ pub async fn dial_bounded(
         .await
         .map_err(|_elapsed| BoundedDialError::ConnectTimedOut { deadline })??;
     let remaining = deadline.saturating_sub(started.elapsed());
-    let (read_half, write_half, relay) = halves;
-    let conn = tokio::time::timeout(remaining, handshake_over(read_half, write_half, offer))
+    let (read_half, write_half, mut relay) = halves;
+    let handshake = async {
+        match &mut relay {
+            Some(relay) => handshake_over_relay(read_half, write_half, offer, relay).await,
+            None => handshake_over(read_half, write_half, offer).await,
+        }
+    };
+    let conn = tokio::time::timeout(remaining, handshake)
         .await
         .map_err(|_elapsed| BoundedDialError::HandshakeTimedOut { deadline })??;
     if let Some(relay) = relay {

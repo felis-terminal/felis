@@ -87,6 +87,11 @@ pub enum ConnectError {
     },
     #[error("preface: {0}")]
     Preface(#[from] PrefaceExchangeError),
+    /// `ssh` ended before the remote daemon answered. The stream alone
+    /// shows only an early EOF, and what `ssh` printed went to a stderr
+    /// a window may have nobody reading.
+    #[error("{}", ssh_exit(*status))]
+    SshExited { status: std::process::ExitStatus },
     #[error(
         "protocol major mismatch: client speaks {client_major}, daemon serves {daemon_min}-{daemon_max} — rebuild and restart felis (both halves)"
     )]
@@ -185,6 +190,20 @@ pub enum ConnectError {
     SendLost,
 }
 
+/// Only likely causes: ssh(1) reports its own failures as 255 and a
+/// POSIX shell a command it cannot find as 127, but either can also be
+/// the remote command's own status.
+fn ssh_exit(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(255) => "ssh failed, most likely to connect or log in (exit status 255)".to_owned(),
+        Some(127) => {
+            "the remote host most likely has no felis-daemon on its PATH (exit status 127)"
+                .to_owned()
+        }
+        _ => format!("ssh ended before felis-daemon answered ({status})"),
+    }
+}
+
 impl ConnectError {
     /// The daemon's own refusal, with the detail it named. A caller
     /// that cannot tell a refusal from an unreachable daemon cannot
@@ -226,6 +245,7 @@ impl ConnectError {
             | Self::EofBeforeWelcome
             | Self::EofMidAttach
             | Self::SendLost
+            | Self::SshExited { .. }
             | Self::Preface(PrefaceExchangeError::Io(_)) => true,
             Self::ConnectionEnded(closed) => closed.is_transient(),
             // A malformed relay carrier block is a verdict too: a client
@@ -261,11 +281,13 @@ impl ConnectError {
             // one would put a second daemon beside a live one.
             Self::Connect(err) => felis_transport::preface::connect_error_is_absent(err),
             // Never a dial of the endpoint: an `ssh` child that will
-            // not start raises `NotFound` of its own, and a refusal
-            // came from a daemon already holding the socket.
-            Self::Io(_) | Self::Refused { .. } | Self::ConnectionEnded(Closed::Refused { .. }) => {
-                false
-            }
+            // not start raises `NotFound` of its own, one that ended
+            // was no local socket, and a refusal came from a daemon
+            // already holding the socket.
+            Self::Io(_)
+            | Self::SshExited { .. }
+            | Self::Refused { .. }
+            | Self::ConnectionEnded(Closed::Refused { .. }) => false,
             other => other.is_transient(),
         }
     }

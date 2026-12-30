@@ -982,6 +982,7 @@ impl From<&ConnectError> for ErrorObject {
             | ConnectError::Preface(felis_transport::PrefaceExchangeError::Io(_))
             | ConnectError::EofBeforeWelcome
             | ConnectError::EofMidAttach
+            | ConnectError::SshExited { .. }
             | ConnectError::SendLost => ErrorKind::DaemonLost,
             // Not `daemon_lost`: the daemon answered, and a client that
             // reopened would get the same answer forever.

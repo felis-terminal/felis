@@ -56,6 +56,7 @@ InvalidSessionPrefix               invalid_request
 MinorTooOld                        unsupported
 EofBeforeWelcome                   daemon_lost
 EofMidAttach                       daemon_lost
+SshExited                          daemon_lost
 Connect                            daemon_lost
 NotWelcome                         protocol
 UnexpectedKind                     protocol
