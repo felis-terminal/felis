@@ -46,6 +46,7 @@ pub mod relay;
 pub mod renderer_effect;
 #[cfg(feature = "native")]
 pub mod roster;
+pub mod search;
 pub mod selection;
 pub mod session_id;
 #[cfg(feature = "native")]

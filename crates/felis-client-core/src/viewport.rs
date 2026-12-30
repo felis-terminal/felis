@@ -36,6 +36,35 @@ pub fn composed_row_for_line(line_index: i64, viewport: u32, rows: u16) -> Optio
     Some(r as u16)
 }
 
+/// A scrollback offset and the anchor it is expressed against; restoring
+/// it echoes the anchor, so output that arrived meanwhile does not move
+/// the view off its lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewportPosition {
+    pub offset: u32,
+    pub anchor: Option<ViewportAnchor>,
+}
+
+impl ViewportPosition {
+    /// The view the daemon last described.
+    #[must_use]
+    pub const fn shown(shadow: &ShadowScreen) -> Self {
+        Self {
+            offset: shadow.viewport(),
+            anchor: shadow.viewport_anchor(),
+        }
+    }
+
+    /// The request that puts the view here.
+    #[must_use]
+    pub fn request(self) -> InputMsg {
+        InputMsg::Viewport {
+            lines_from_bottom: self.offset,
+            anchor: self.anchor.filter(|_| self.offset > 0),
+        }
+    }
+}
+
 /// Whether the window's latest viewport request targets the live
 /// bottom, which the shadow only learns once the reply lands. Stale only
 /// toward "browsing": a return to live the daemon made on its own costs

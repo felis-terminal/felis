@@ -310,3 +310,55 @@ fn the_osc_52_pipe_chord_promotes_a_gated_program_write_to_the_clipboard() {
         .start_pipe(PipeRegionSource::Osc52, PipeTarget::Clipboard, false);
     assert_eq!(clipboard.read().unwrap(), b"yanked");
 }
+
+#[test]
+fn committed_ime_text_goes_to_the_open_search_bar_and_otherwise_to_the_program() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    let commit = || WindowInput::Ime(ImeInput::Commit("猫".into()));
+
+    harness.app.enter_search_compose();
+    harness.app.on_window_input(commit());
+    assert!(harness.sent().is_empty(), "the program sees none of it");
+    assert_eq!(harness.app.search.label(), "find: 猫_");
+
+    harness.app.on_window_input(WindowInput::Key(press(
+        PressedKey::Named(felis_client_core::NamedKey::Escape),
+        None,
+        Modifiers::empty(),
+    )));
+    harness.app.on_window_input(commit());
+    assert_eq!(
+        harness.sent(),
+        vec![input_frame(&InputMsg::KeyBytes("猫".into()))]
+    );
+}
+
+#[test]
+fn committed_ime_text_answers_an_open_confirmation() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    harness.app.ferry_paste(b"rm -rf build\n");
+    harness
+        .app
+        .on_window_input(WindowInput::Ime(ImeInput::Commit("猫".into())));
+    assert!(harness.app.pending_confirm.is_none(), "canceled");
+    assert!(harness.sent().is_empty(), "neither the paste nor the text");
+}
+
+/// The daemon would otherwise walk on for the query nobody waits for.
+#[test]
+fn reopening_the_search_bar_cancels_the_search_still_running() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    harness.app.enter_search_compose();
+    harness.app.commit_text("foo");
+    harness.app.on_window_input(WindowInput::Key(press(
+        PressedKey::Named(felis_client_core::NamedKey::Enter),
+        None,
+        Modifiers::empty(),
+    )));
+    assert_eq!(harness.sent().len(), 1, "the query");
+    harness.app.enter_search_compose();
+    assert_eq!(harness.sent().len(), 1, "its cancel");
+}

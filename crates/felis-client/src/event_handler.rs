@@ -12,11 +12,11 @@ use super::{
     ActiveEventLoop, App, AppEvent, ApplicationHandler, Arc, ClosedOutcome, ControlFlow, Duration,
     ElementState, FontSource, FrameInput, GridMsg, ImageData, ImageId, ImageMsg, ImageSource, Ime,
     InputMsg, Instant, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, Outbox, PipeState,
-    RenderError, Renderer, SearchDirection, SearchHitRecord, SearchToClientMsg, SearchUiMode,
-    SessionHex, SurfaceError, SurfaceTarget, SwitchState, WindowEvent, WindowId,
-    activation_matches_preview, activation_target, apply_option_as_alt, apply_window_backdrop,
-    compose_window_title, daemon_closed_outcome, error, grid_msg_moves_hover_target,
-    ime_commit_bytes, info, input, map_button, mem, open_url, warn, window_attributes,
+    RenderError, Renderer, SessionHex, SurfaceError, SurfaceTarget, SwitchState, WindowEvent,
+    WindowId, activation_matches_preview, activation_target, apply_option_as_alt,
+    apply_window_backdrop, compose_window_title, daemon_closed_outcome, error,
+    grid_msg_moves_hover_target, ime_commit_text, info, input, map_button, mem, open_url, warn,
+    window_attributes,
 };
 use crate::frame_wake;
 use crate::option_compose;
@@ -381,8 +381,8 @@ impl App {
                 // ferry raw (like a paste). Pre-edit text routes to the
                 // renderer overlay.
                 self.apply_ime_event(&ime);
-                if let Some(bytes) = ime_commit_bytes(&ime) {
-                    self.ferry_key_bytes(bytes);
+                if let Some(text) = ime_commit_text(&ime) {
+                    self.commit_text(text);
                 }
             }
             WindowInput::DroppedFile(path) => {
@@ -420,21 +420,12 @@ impl App {
         }
         // Before the input encoder so the keys hit the search bar,
         // not the program (REQ-607).
-        if is_press
-            && self.search.mode == SearchUiMode::Composing
-            && self.handle_search_compose_key(key, text)
-        {
+        let event = press.to_wire();
+        if is_press && let Some(output) = self.search.key(&event, &self.shadow) {
+            self.run_search(output);
             return;
         }
-        // Esc dismisses, `n` / `N` navigate; before the encoder so
-        // they don't leak to the program.
-        if is_press
-            && self.search.mode == SearchUiMode::Active
-            && self.handle_search_active_key(key, text)
-        {
-            return;
-        }
-        self.ferry_key(press.to_wire());
+        self.ferry_key(event);
     }
 
     /// `None` drops the event (see `option_compose::KeyPresses::resolve`).
@@ -599,7 +590,11 @@ impl App {
                 self.a11y.mark_changed();
                 self.redraw.request();
             }
-            AppEvent::SearchFrame { msg, conn_gen } => {
+            AppEvent::SearchFrame {
+                stream_id,
+                msg,
+                conn_gen,
+            } => {
                 if conn_gen != self.conn_gen {
                     tracing::debug!(
                         conn_gen,
@@ -608,22 +603,9 @@ impl App {
                     );
                     return;
                 }
-                // Mode-gated so a stale frame after Esc doesn't churn the bar.
-                if self.search.mode != SearchUiMode::Active {
-                    return;
+                if self.search.hit(stream_id, msg) {
+                    self.redraw.request();
                 }
-                let SearchToClientMsg::Match {
-                    line_index,
-                    col_spans,
-                    anchor,
-                    ..
-                } = msg;
-                self.search.matches.push(SearchHitRecord {
-                    line_index,
-                    col_spans,
-                    anchor,
-                });
-                self.redraw.request();
             }
             AppEvent::SearchEnded {
                 stream_id,
@@ -634,28 +616,13 @@ impl App {
                     tracing::debug!(conn_gen, live = self.conn_gen, "stale search terminal");
                     return;
                 }
-                // A terminal for a stream this bar has moved on from must not
-                // revive the bar or overwrite the newer search's state.
-                if self.search.stream != Some(stream_id) {
-                    tracing::debug!(%stream_id, "terminal for a superseded search stream");
-                    return;
+                if let Err(err) = &outcome {
+                    warn!(error = %err, "search error from daemon");
                 }
-                self.search.stream = None;
-                self.search.streaming = false;
-                match outcome {
-                    Err(err) => {
-                        warn!(error = %err, "search error from daemon");
-                        self.search.error = Some(err);
-                    }
-                    Ok(_count) => {
-                        if !self.search.matches.is_empty() && self.search.current.is_none() {
-                            // Auto-jump to the youngest hit, as kitty / less
-                            // do on `/foo<Enter>`.
-                            self.advance_search_hit(SearchDirection::Older);
-                        }
-                    }
+                let outcome = outcome.map(|_count| ());
+                if let Some(output) = self.search.ended(stream_id, outcome, &self.shadow) {
+                    self.run_search(output);
                 }
-                self.redraw.request();
             }
             AppEvent::ImageFrame { msg, conn_gen } => {
                 if conn_gen != self.conn_gen {

@@ -35,7 +35,7 @@ use felis_client_core::{
     roster::{RingKey, pick_switch_target},
     session_id::validate_session_id_prefix,
     shader_clock, shader_events,
-    viewport::{ViewportIntent, composed_row_for_line, viewport_for_hit},
+    viewport::ViewportIntent,
 };
 use felis_client_core::{
     CarrierReader, CarrierWriter, Event, EventReader, EventWriter, Outbox, Reply, StreamItem,
@@ -52,9 +52,9 @@ fn build_runtime() -> Result<tokio::runtime::Runtime> {
         .context("build tokio runtime")
 }
 use felis_client_core::protocol::{
-    ColSpan, GridMsg, ImageMsg, InputMsg, MouseButton, OpsToClientMsg, PushMsg, RegionToClientMsg,
-    RegionToDaemonMsg, RetargetTarget, SearchToClientMsg, SearchToDaemonMsg, SessionHex,
-    SessionInfo, SessionToDaemonMsg, StreamId, ViewportAnchor,
+    GridMsg, ImageMsg, InputMsg, MouseButton, OpsToClientMsg, PushMsg, RegionToClientMsg,
+    RegionToDaemonMsg, RetargetTarget, SearchToClientMsg, SessionHex, SessionInfo,
+    SessionToDaemonMsg, StreamId,
 };
 use felis_render_core::{
     ImageData, ImageSource,
@@ -107,6 +107,8 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 use event_sink::EventSink;
 use felis_client_core::pointer::Pointer;
+use felis_client_core::search::Search;
+use felis_client_core::viewport::ViewportPosition;
 use hyperlink::{
     activation_matches_preview, activation_target, grid_msg_moves_hover_target, open_url,
     pointer_icon,
@@ -132,6 +134,7 @@ enum AppEvent {
         conn_gen: u64,
     },
     SearchFrame {
+        stream_id: StreamId,
         msg: SearchToClientMsg,
         conn_gen: u64,
     },
@@ -1332,7 +1335,7 @@ struct App {
     pull: pull::PullScheduler,
     /// REQ-607; the wire surface is shared with the CLI's `sessions
     /// search` (docs/reference/ipc.md "CLI clients").
-    search: SearchUi,
+    search: Search,
     /// docs/explanation/input.md "Confirmation bar": while `Some`, every
     /// keypress routes to the bar.
     pending_confirm: Option<felis_client_core::confirm::PendingConfirm>,
@@ -1471,7 +1474,7 @@ impl App {
             scale_factor: 1.0,
             redraw: redraw::RedrawScheduler::new(),
             pull: pull::PullScheduler::new(link.pull_enabled),
-            search: SearchUi::default(),
+            search: Search::default(),
             pending_confirm: None,
             notice: None,
             keymap: startup.keymap,
@@ -1621,15 +1624,6 @@ impl PendingReattach {
     }
 }
 
-/// A scrollback offset and the anchor it is expressed against, as the
-/// shadow held them; restoring it echoes the anchor, so output that
-/// arrived meanwhile does not move the view off its lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ViewportPosition {
-    offset: u32,
-    anchor: Option<ViewportAnchor>,
-}
-
 /// docs/explanation/input.md "Which daemon runs the command".
 #[derive(Debug, Default)]
 enum PipeState {
@@ -1735,63 +1729,12 @@ const fn daemon_closed_outcome(
     ClosedOutcome::Reconnect
 }
 
-#[derive(Debug, Default)]
-struct SearchUi {
-    mode: SearchUiMode,
-    query: String,
-    /// Daemon emission order is newest-first (`line_index` closer to `-1`
-    /// ahead of older scrollback), so `matches[0]` is the youngest hit.
-    matches: Vec<SearchHitRecord>,
-    /// `None` until the user starts traversing; set to `Some(0)` when the
-    /// stream ends clean with matches, so the closest hit auto-jumps.
-    current: Option<usize>,
-    /// Drives the bar's "searching…" status.
-    streaming: bool,
-    /// The stream's typed terminal (empty needle, regex compile failure,
-    /// size-limit overflow).
-    error: Option<String>,
-    /// Held so Esc and a re-typed query can `Cancel` it; otherwise the
-    /// daemon keeps walking a scrollback nobody is watching.
-    stream: Option<StreamId>,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-enum SearchUiMode {
-    #[default]
-    Off,
-    Composing,
-    Active,
-}
-
-/// `matches` is newest-first, so `Older` advances the index and `Newer`
-/// decrements.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SearchDirection {
-    /// `n`: move further into scrollback (toward `-∞` line index).
-    Older,
-    /// `N`: move back toward the live bottom.
-    Newer,
-}
-
-/// `SearchToClientMsg::Match` minus `byte_spans`: the renderer paints highlight
-/// quads off `col_spans`.
-#[derive(Debug, Clone)]
-struct SearchHitRecord {
-    /// REQ-608 row index; negative for scrollback rows.
-    line_index: i64,
-    /// A match crossing a soft-wrap edge carries one segment per touched
-    /// row.
-    col_spans: Vec<ColSpan>,
-    /// The history point the indices count from.
-    anchor: Option<ViewportAnchor>,
-}
-
-/// `Some(bytes)` only on a non-empty `Ime::Commit`; pre-edit text rides
-/// the renderer overlay via `preedit_from_ime`. Empty `Commit` strings
-/// are dropped: some IMEs send one on cancel (Escape).
-fn ime_commit_bytes(ime: &ImeInput) -> Option<Vec<u8>> {
+/// `Some` only on a non-empty `Ime::Commit`; pre-edit text rides the
+/// renderer overlay via `preedit_from_ime`. Empty `Commit` strings are
+/// dropped: some IMEs send one on cancel (Escape).
+fn ime_commit_text(ime: &ImeInput) -> Option<&str> {
     match ime {
-        ImeInput::Commit(s) if !s.is_empty() => Some(s.as_bytes().to_vec()),
+        ImeInput::Commit(text) if !text.is_empty() => Some(text),
         ImeInput::Commit(_) | ImeInput::Preedit { .. } | ImeInput::Enabled | ImeInput::Disabled => {
             None
         }
@@ -1931,9 +1874,13 @@ fn forward_event(
         Event::Image(msg) => events.send(AppEvent::ImageFrame { msg, conn_gen }),
         // The search bar is the only stream this window opens.
         Event::Item {
+            stream,
             item: StreamItem::Search(msg),
-            ..
-        } => events.send(AppEvent::SearchFrame { msg, conn_gen }),
+        } => events.send(AppEvent::SearchFrame {
+            stream_id: stream,
+            msg,
+            conn_gen,
+        }),
         Event::End { stream, count } => events.send(AppEvent::SearchEnded {
             stream_id: stream,
             outcome: Ok(count),

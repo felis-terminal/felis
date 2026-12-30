@@ -1,16 +1,15 @@
 use super::*;
 
 #[test]
-fn ime_commit_forwards_japanese_text_as_utf8_bytes() {
-    let bytes = ime_commit_bytes(&ImeInput::Commit("こんにちは".to_owned()))
-        .expect("non-empty commit must forward bytes");
-    assert_eq!(bytes, "こんにちは".as_bytes());
+fn ime_commit_forwards_japanese_text() {
+    let commit = ImeInput::Commit("こんにちは".to_owned());
+    assert_eq!(ime_commit_text(&commit), Some("こんにちは"));
 }
 
 #[test]
 fn empty_ime_commit_is_dropped() {
     // Some IMEs send an empty Commit on cancel.
-    assert_eq!(ime_commit_bytes(&ImeInput::Commit(String::new())), None);
+    assert_eq!(ime_commit_text(&ImeInput::Commit(String::new())), None);
 }
 
 #[test]
@@ -41,10 +40,10 @@ fn preedit_from_ime_commit_event_clears_overlay() {
 #[test]
 fn ime_preedit_enabled_disabled_carry_no_bytes() {
     // Pre-edit text rides the renderer overlay, never the PTY.
-    assert_eq!(ime_commit_bytes(&ImeInput::Enabled), None);
-    assert_eq!(ime_commit_bytes(&ImeInput::Disabled), None);
+    assert_eq!(ime_commit_text(&ImeInput::Enabled), None);
+    assert_eq!(ime_commit_text(&ImeInput::Disabled), None);
     assert_eq!(
-        ime_commit_bytes(&ImeInput::Preedit("こん".to_owned(), Some((2, 2)))),
+        ime_commit_text(&ImeInput::Preedit("こん".to_owned(), Some((2, 2)))),
         None,
     );
 }

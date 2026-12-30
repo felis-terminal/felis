@@ -1,6 +1,8 @@
 //! A window takes the exit ladder when its shell exits, and
 //! re-dials the same session when the transport drops under it.
 
+use felis_client_core::protocol::ViewportAnchor;
+
 use super::*;
 
 /// A [`Place`](exit_ladder::Place) on a named local socket.
