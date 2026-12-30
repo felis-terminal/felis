@@ -17,10 +17,11 @@ use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
 use felis_client_core::confirm::{ConfirmDecision, PendingConfirm, decide_confirm_key};
 use felis_client_core::connector::{Carrier, RemoteSpawn, connect_carrier};
+use felis_client_core::key_input::key_input;
 use felis_client_core::pipe::write_region_file;
 use felis_client_core::protocol::{GridDims, RegionPosition, RequestedDims, ViewportAnchor};
 use felis_client_core::roster::RingKey;
-use felis_client_core::viewport::{ViewportIntent, step_request};
+use felis_client_core::viewport::{ViewportIntent, scroll_request};
 use felis_client_core::{
     FontSizeStep, NamedKey, OpenFrom, PipeRegionSource, PipeTarget, SendError,
 };
@@ -1510,30 +1511,13 @@ impl App {
     }
 
     /// The keystroke itself, for the daemon to encode against the
-    /// keyboard modes it owns. Viewport snapping matches
-    /// [`Self::ferry_key_bytes`] for the events
-    /// [`crate::input::snaps_to_live`] admits.
-    pub(crate) fn ferry_key(&self, mut event: felis_client_core::protocol::KeyEvent) {
-        // A daemon predating the key's name would refuse the frame; to
-        // it the key is one with no encoding of its own, as it was.
-        if event.requires().minor > self.effective_minor {
-            event.key = felis_client_core::protocol::Key::Other;
-        }
-        // Composed text past the per-key cap is an IME commit wearing a
-        // keystroke's clothes; admission would refuse it, so it takes
-        // the path a commit already takes.
-        if event.text.as_ref().is_some_and(|text| {
-            text.len() > felis_client_core::protocol::limits::MAX_KEY_TEXT_BYTES
-        }) {
-            if let Some(text) = event.text {
-                self.ferry_key_bytes(text.into_bytes());
-            }
-            return;
-        }
-        if crate::input::snaps_to_live(&event) {
+    /// keyboard modes it owns.
+    pub(crate) fn ferry_key(&self, event: felis_client_core::protocol::KeyEvent) {
+        let input = key_input(event, self.effective_minor);
+        if input.snaps_to_live {
             self.snap_to_live();
         }
-        self.send_input(&InputMsg::Key(event));
+        self.send_input(&input.message);
     }
 
     pub(crate) fn apply_scroll(&self, step: felis_client_core::action::ScrollStep) {
@@ -1559,25 +1543,7 @@ impl App {
 
     /// Positive = into history.
     pub(crate) fn scroll_by_rows(&self, delta_rows: i32) {
-        // The daemon holds the alternate screen live, and a step it
-        // ignores would mark the intent browsing: the next bare `End`
-        // would scroll instead of reaching the program.
-        if self.shadow.alt_screen() {
-            return;
-        }
-        // The largest legal offset is the scrollback portion alone;
-        // saturate in case an early-handshake shadow has viewport_max < rows.
-        let max_scroll = self
-            .shadow
-            .viewport_max()
-            .saturating_sub(u32::from(self.shadow.screen().rows()));
-        if let Some(request) = step_request(
-            delta_rows,
-            self.effective_minor,
-            self.shadow.viewport(),
-            self.shadow.viewport_anchor(),
-            max_scroll,
-        ) {
+        if let Some(request) = scroll_request(&self.shadow, self.effective_minor, delta_rows) {
             self.send_input(&request);
         }
     }

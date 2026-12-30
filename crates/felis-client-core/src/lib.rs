@@ -27,6 +27,7 @@ pub mod hyperlink;
 pub mod image_shadow;
 #[cfg(feature = "json")]
 pub mod json;
+pub mod key_input;
 pub mod keymap;
 #[cfg(feature = "native")]
 pub mod local_socket;

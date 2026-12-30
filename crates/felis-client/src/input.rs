@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use felis_client_core::protocol::{Key, KeyEvent, KeyEventKind, KeyLocation};
+use felis_client_core::protocol::{KeyEventKind, KeyLocation};
 use felis_client_core::{Modifiers, NamedKey};
 use winit::event::{ElementState, KeyEvent as WinitKeyEvent};
 use winit::keyboard::{
@@ -23,41 +23,6 @@ pub(crate) const fn event_kind(state: ElementState, repeat: bool) -> KeyEventKin
         ElementState::Pressed if repeat => KeyEventKind::Repeat,
         ElementState::Pressed => KeyEventKind::Press,
     }
-}
-
-/// Whether forwarding `event` returns a scrolled-back viewport to the
-/// live grid. A release, a textless [`Key::Other`] (a dead key), or a
-/// modifier, lock, media or volume key would otherwise yank the view
-/// away mid-selection: Cmd alone snaps before Cmd+C can copy.
-pub(crate) fn snaps_to_live(event: &KeyEvent) -> bool {
-    event.kind != KeyEventKind::Release
-        && match &event.key {
-            Key::Other => event.text.is_some(),
-            Key::Named(named) => !is_bystander(*named),
-            Key::Character(_) => true,
-        }
-}
-
-const fn is_bystander(named: NamedKey) -> bool {
-    modifier(named)
-        || matches!(
-            named,
-            NamedKey::CapsLock
-                | NamedKey::NumLock
-                | NamedKey::ScrollLock
-                | NamedKey::MediaPlay
-                | NamedKey::MediaPause
-                | NamedKey::MediaPlayPause
-                | NamedKey::MediaStop
-                | NamedKey::MediaFastForward
-                | NamedKey::MediaRewind
-                | NamedKey::MediaTrackNext
-                | NamedKey::MediaTrackPrevious
-                | NamedKey::MediaRecord
-                | NamedKey::VolumeDown
-                | NamedKey::VolumeUp
-                | NamedKey::VolumeMute
-        )
 }
 
 const fn modifier(named: NamedKey) -> bool {
@@ -221,6 +186,7 @@ pub(crate) const fn location(loc: WinitKeyLocation) -> KeyLocation {
 
 #[cfg(test)]
 mod tests {
+    use felis_client_core::protocol::{Key, KeyEvent};
     use felis_client_core::{FKey, Modifiers, NamedKey};
 
     use super::*;
@@ -389,48 +355,5 @@ mod tests {
             base_layout: None,
         }
         .to_wire()
-    }
-
-    #[test]
-    fn a_pressed_or_repeated_key_snaps_to_live() {
-        let a = WinitKey::Character("a".into());
-        let enter = WinitKey::Named(WinitNamedKey::Enter);
-        assert!(snaps_to_live(&event(&a, Some("a"), KeyEventKind::Press)));
-        assert!(snaps_to_live(&event(&a, Some("a"), KeyEventKind::Repeat)));
-        assert!(snaps_to_live(&event(&enter, None, KeyEventKind::Press)));
-    }
-
-    #[test]
-    fn a_bare_modifier_does_not_snap_to_live() {
-        for modifier in [
-            WinitNamedKey::Shift,
-            WinitNamedKey::Control,
-            WinitNamedKey::Alt,
-            WinitNamedKey::Super,
-            WinitNamedKey::Meta,
-            WinitNamedKey::CapsLock,
-            WinitNamedKey::NumLock,
-            WinitNamedKey::AudioVolumeUp,
-            WinitNamedKey::MediaPlayPause,
-        ] {
-            let key = WinitKey::Named(modifier);
-            assert!(
-                !snaps_to_live(&event(&key, None, KeyEventKind::Press)),
-                "{modifier:?} press"
-            );
-        }
-    }
-
-    #[test]
-    fn a_release_does_not_snap_to_live() {
-        let a = WinitKey::Character("a".into());
-        assert!(!snaps_to_live(&event(&a, Some("a"), KeyEventKind::Release)));
-    }
-
-    #[test]
-    fn a_dead_key_snaps_to_live_only_once_it_composes_text() {
-        let dead = WinitKey::Dead(Some('´'));
-        assert!(!snaps_to_live(&event(&dead, None, KeyEventKind::Press)));
-        assert!(snaps_to_live(&event(&dead, Some("é"), KeyEventKind::Press)));
     }
 }

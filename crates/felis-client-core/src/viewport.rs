@@ -6,6 +6,8 @@
 use felis_protocol::messages::{InputMsg, ViewportAnchor};
 use felis_protocol::minor::MinorGated as _;
 
+use crate::shadow::ShadowScreen;
+
 /// The `lines_from_bottom` offset that centers a line index where
 /// possible. `max_scroll` is `viewport_max - rows`, the deepest offset the
 /// daemon accepts. A live-grid hit collapses to `0`: jumping to it means
@@ -71,13 +73,36 @@ impl ViewportIntent {
     }
 }
 
-/// The request that scrolls `rows` toward history. Against a daemon that
+/// The request that scrolls the screen `rows` toward history, or `None`
+/// when nothing is to be sent.
+#[must_use]
+pub fn scroll_request(shadow: &ShadowScreen, effective_minor: u16, rows: i32) -> Option<InputMsg> {
+    // The daemon holds the alternate screen live, and a step it ignores
+    // would mark the caller's `ViewportIntent` browsing: the next bare
+    // `End` would scroll instead of reaching the program.
+    if shadow.alt_screen() {
+        return None;
+    }
+    // The largest legal offset is the scrollback portion alone; saturate
+    // in case an early-handshake shadow has viewport_max < rows.
+    let max_scroll = shadow
+        .viewport_max()
+        .saturating_sub(u32::from(shadow.screen().rows()));
+    step_request(
+        rows,
+        effective_minor,
+        shadow.viewport(),
+        shadow.viewport_anchor(),
+        max_scroll,
+    )
+}
+
+/// Against a daemon that
 /// takes `ViewportStep` the daemon applies it to wherever its view is,
 /// so steps sent before a reply lands accumulate; an older daemon gets
 /// an absolute offset computed from the shadow, `None` when that would
 /// not move.
-#[must_use]
-pub fn step_request(
+fn step_request(
     rows: i32,
     effective_minor: u16,
     shown: u32,
@@ -102,7 +127,7 @@ pub fn step_request(
 
 #[cfg(test)]
 mod tests {
-    use felis_protocol::messages::PromptJump;
+    use felis_protocol::messages::{GridMsg, ModifyOtherKeys, MouseProtocol, PromptJump};
 
     use super::*;
 
@@ -257,6 +282,50 @@ mod tests {
             rows in 1_u16..=400,
         ) {
             proptest::prop_assert_eq!(viewport_for_hit(line_index, rows, max_scroll), 0);
+        }
+    }
+
+    fn scrolled_shadow(alt_screen: bool) -> ShadowScreen {
+        let mut shadow = ShadowScreen::new(24, 80);
+        for msg in [
+            GridMsg::ModeFlags {
+                bracketed_paste: false,
+                alt_screen,
+                mouse_protocol: MouseProtocol::Off,
+                application_cursor: false,
+                modify_other_keys: ModifyOtherKeys::Off,
+                application_keypad: false,
+                win32_input_mode: false,
+                reverse_video: false,
+            },
+            GridMsg::ViewportState {
+                lines_from_bottom: 70,
+                max: 100,
+                anchor: None,
+            },
+        ] {
+            shadow.apply(&msg).expect("apply");
+        }
+        shadow
+    }
+
+    #[test]
+    fn a_scroll_stops_at_the_oldest_row_the_screen_can_show() {
+        let shadow = scrolled_shadow(false);
+        assert_eq!(
+            scroll_request(&shadow, NO_STEPS, i32::MAX),
+            Some(InputMsg::Viewport {
+                lines_from_bottom: 100 - 24,
+                anchor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_takes_no_scroll() {
+        let shadow = scrolled_shadow(true);
+        for minor in [NO_STEPS, STEPS] {
+            assert_eq!(scroll_request(&shadow, minor, 1), None);
         }
     }
 }
