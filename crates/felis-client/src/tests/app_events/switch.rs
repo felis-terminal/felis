@@ -112,6 +112,25 @@ fn a_switch_landing_detaches_the_departing_connection() {
     assert_eq!(harness.sent(), vec![detach]);
 }
 
+/// A `run` chord can fire before the new session's screen arrives.
+#[cfg(unix)]
+#[test]
+fn a_switch_landing_leaves_the_departing_sessions_cwd_behind() {
+    let runtime = runtime();
+    let mut harness = app_on(&runtime, absent_daemon("home"), 0xa);
+    let live = harness.app.conn_gen;
+    harness.app.on_app_event(AppEvent::GridFrame {
+        msg: GridMsg::Cwd {
+            value: "file:///old".into(),
+        },
+        conn_gen: live,
+    });
+    assert_eq!(harness.app.shadow.cwd(), Some("file:///old"));
+
+    let _far = land_switch(&runtime, &mut harness, 0xb);
+    assert_eq!(harness.app.shadow.cwd(), None);
+}
+
 /// Pins the `conn_gen` stamp: a BEL stamped by any connection but
 /// the live one must not flash the window.
 #[test]

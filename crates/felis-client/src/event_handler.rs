@@ -522,7 +522,7 @@ impl App {
                     self.close_daemon_connection(conn_gen);
                     return;
                 }
-                if self.shadow.take_title_dirty().is_some() {
+                if self.shadow.take_title_dirty() {
                     self.refresh_window_title();
                 }
                 // A frame that moved cells or the link table can change
