@@ -75,10 +75,10 @@ pub fn fill_cell_center_pixels(
 /// framing.
 const fn button_code(button: Option<MouseButton>, action: MouseAction, mods: InputMods) -> u32 {
     let mut cb: u32 = match button {
-        // Bare motion: xterm uses button 0 plus the motion bit.
-        None | Some(MouseButton::Left) => 0,
+        Some(MouseButton::Left) => 0,
         Some(MouseButton::Middle) => 1,
         Some(MouseButton::Right) => 2,
+        None => 3,
         Some(MouseButton::WheelUp) => 64,
         Some(MouseButton::WheelDown) => 65,
         Some(MouseButton::WheelLeft) => 66,
