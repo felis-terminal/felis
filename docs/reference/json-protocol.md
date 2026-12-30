@@ -201,7 +201,8 @@ counting the items already read. A `send` is canceled by dropping its request, w
   a `lag` means the roster must be read again ([ipc.md](ipc.md) "Notify (kind = 7)"). A consumer that falls behind loses
   items, each counted in a `lag` before the next item or once it has read the rest. If the relay itself falls behind the
   observer, the subscription ends and so does the stream, `lagged`, after what was queued; the relay does not subscribe
-  again.
+  again. `Relay::open` returns once the daemon has subscribed the stream, so a request sent after it cannot run before
+  the subscription; a `session` no live session has fails the open `no_match`.
 
 ## Values
 
