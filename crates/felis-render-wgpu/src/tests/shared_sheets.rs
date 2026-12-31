@@ -97,10 +97,12 @@ fn a_changed_glyph_input_moves_a_renderer_to_another_sheet_and_back() {
     b.set_cell_scale([1.0, 1.0]);
     assert!(same_sheet(&a, &b));
 
-    b.reload_font_features(&["-liga".to_owned()]);
-    assert!(!same_sheet(&a, &b), "font features");
-    b.reload_font_features(&[]);
-    assert!(same_sheet(&a, &b));
+    let featured = RendererConfig {
+        font_features: vec!["-liga".to_owned()],
+        ..RendererConfig::default()
+    };
+    let c = renderer_on(&ctx, &stack, &featured);
+    assert!(!same_sheet(&a, &c), "font features");
 }
 
 #[test]

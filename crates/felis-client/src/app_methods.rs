@@ -6,10 +6,9 @@ use super::{
     MouseState, Offer, PhysicalPosition, PhysicalSize, PipeState, Pumps, Reconnector,
     RegionToDaemonMsg, Renderer, SearchHitSpan, SearchOverlay, Selection, SessionInfo,
     SessionToDaemonMsg, SurfaceTarget, SwitchState, Theme, TrailRecord, compose_window_title,
-    config, configured_font_size_logical_px, font_features_differ, font_settings_differ,
-    font_stack_inputs_differ, info, keymap_adapter, launch_args, live_font_size_differs,
-    pointer_icon, preedit_from_ime, renderer_config_with, reported_theme_differs,
-    resolve_local_socket, resolve_post_chain, shader_events, warn,
+    config, configured_font_size_logical_px, info, keymap_adapter, launch_args, pointer_icon,
+    preedit_from_ime, renderer_config_with, reported_theme_differs, resolve_local_socket,
+    resolve_post_chain, shader_events, warn,
 };
 use crate::window_input::PressedKey;
 use felis_client_core::config::ShaderEvent;
@@ -496,13 +495,10 @@ impl App {
             return;
         };
         let post_chain = resolve_post_chain(&cfg);
-        let new_renderer_cfg = renderer_config_with(&cfg, post_chain.sources);
+        let mut new_renderer_cfg = renderer_config_with(&cfg, post_chain.sources);
         let new_font_size = configured_font_size_logical_px(&cfg);
         let size_changed = new_font_size != self.configured_font_size_logical_px;
-        let font_changed =
-            size_changed || font_settings_differ(&self.renderer_cfg, &new_renderer_cfg);
-        let stack_inputs_changed = font_stack_inputs_differ(&self.renderer_cfg, &new_renderer_cfg);
-        let features_changed = font_features_differ(&self.renderer_cfg, &new_renderer_cfg);
+        let font_changed = size_changed || !self.renderer_cfg.same_fonts(&new_renderer_cfg);
         let reported_theme_changed = reported_theme_differs(&self.renderer_cfg, &new_renderer_cfg);
         let post_stages_changed = self.renderer_cfg.post_stages != new_renderer_cfg.post_stages;
         // The next `about_to_wait` arms or drops the animation wake-up off
@@ -530,29 +526,10 @@ impl App {
             }
             if font_changed {
                 let logical = new_font_size.unwrap_or(DEFAULT_FONT_SIZE_LOGICAL_PX);
-                let physical = (f64::from(logical) * self.scale_factor) as f32;
-                if stack_inputs_changed {
-                    if let Err(err) = renderer.reload_font(
-                        new_renderer_cfg.font_family.as_deref(),
-                        Some(physical),
-                        &new_renderer_cfg.font_features,
-                        &new_renderer_cfg.font_fallbacks,
-                        &new_renderer_cfg.style_faces(),
-                    ) {
-                        warn!(?err, "font hot-reload failed; keeping previous font");
-                    }
-                } else {
-                    // Size first so a combined size+features edit lands at
-                    // the new metrics before the features pass resets again.
-                    if live_font_size_differs(self.current_font_size_logical_px, logical) {
-                        renderer.reload_font_size(physical);
-                    }
-                    if features_changed {
-                        renderer.reload_font_features(&new_renderer_cfg.font_features);
-                    }
-                }
-                if self.renderer_cfg.cell_scale != new_renderer_cfg.cell_scale {
-                    renderer.set_cell_scale(new_renderer_cfg.cell_scale.unwrap_or([1.0, 1.0]));
+                new_renderer_cfg.font_size_physical_px =
+                    Some((f64::from(logical) * self.scale_factor) as f32);
+                if let Err(err) = renderer.reload_font(&self.renderer_cfg, &new_renderer_cfg) {
+                    warn!(?err, "font hot-reload failed; keeping previous font");
                 }
             }
         }

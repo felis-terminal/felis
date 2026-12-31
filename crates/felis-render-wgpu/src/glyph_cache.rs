@@ -317,15 +317,15 @@ impl GlyphCache {
         Arc::clone(&self.sheet)
     }
 
-    pub fn reload_font(
-        &mut self,
-        stack: FontStack,
-        font_size_physical_px: f32,
-        features: &[String],
-    ) {
+    /// Takes effect at the [`Self::set_size`] that has to follow.
+    pub fn set_stack(&mut self, stack: FontStack, features: &[String]) {
         self.inputs.stack = stack;
-        self.inputs.font_size_physical_px = font_size_physical_px;
         features.clone_into(&mut self.inputs.features);
+    }
+
+    pub fn set_size(&mut self, font_size_physical_px: f32, cell_scale: [f32; 2]) {
+        self.inputs.font_size_physical_px = font_size_physical_px;
+        self.inputs.cell_scale = cell_scale;
         self.rekey();
     }
 
@@ -339,11 +339,6 @@ impl GlyphCache {
 
     pub fn set_cell_scale(&mut self, cell_scale: [f32; 2]) {
         self.inputs.cell_scale = cell_scale;
-        self.rekey();
-    }
-
-    pub fn set_features(&mut self, features: &[String]) {
-        features.clone_into(&mut self.inputs.features);
         self.rekey();
     }
 
