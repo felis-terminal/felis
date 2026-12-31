@@ -1,0 +1,1 @@
+- **Selection**: switching sessions drops the selection instead of leaving it over the new session's text.

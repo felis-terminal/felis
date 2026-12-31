@@ -69,7 +69,7 @@ instead of the idle gap"). Never "if this turns out to be wrong".
 Every page describes the current design as if it had always been this way: no `previously`, `renamed from`, `no longer`,
 `the old one`, no schema-version bump stamps, and no two-ways-where-one-is-the-old-way. The past has exactly two homes:
 `git log`, and, for a user-affecting surface change (CLI verb, config key, keybinding, wire, default, platform), a
-`CHANGELOG.md` entry. What does stay in an explanation page, argued in the present tense: rejected alternatives,
+`changelog.d/` entry. What does stay in an explanation page, argued in the present tense: rejected alternatives,
 _Revisit if_ triggers that pass §3, VT terms of art ("legacy xterm encoding"), third-party version facts, and recorded
 post-publication policy.
 
@@ -93,8 +93,8 @@ the non-doc mirrors:
 - `README.md` at the repo root, for the CLI surface it shows and the `--format` contract;
 - `nix/hm-module.nix` docstrings and `nix/stylix.nix` for config sections and key names;
 - `crates/felis-client-core/felis-config.schema.json` (regenerate with `just schema`, never hand-edit);
-- `CHANGELOG.md`: not a rename target but an append surface. If the change you are documenting is user-affecting, the
-  entry must exist (see §4, "History is not doc content").
+- `changelog.d/`: not a rename target but an append surface (`CONTRIBUTING.md` "Changelog entries"). If the change you
+  are documenting is user-affecting, the entry must exist (see §4, "History is not doc content").
 
 ## 7. One owner, outside `docs/` too
 

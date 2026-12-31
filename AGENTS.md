@@ -25,7 +25,7 @@ scope.
 
 A design decision is recorded inline in the owning explanation doc, and most decisions earn no record at all: a why that
 fails doc-cascade's "Default to no record" gate lives in the commit body. History belongs to `git log` (plus a
-`CHANGELOG.md` entry for a user-affecting change), never to the docs. For lint/toolchain/dev-env decisions the record is
+`changelog.d/` entry for a user-affecting change), never to the docs. For lint/toolchain/dev-env decisions the record is
 the Nix/Cargo config itself (`flake.nix`, `dev/`, `Cargo.toml`, `clippy.toml`) and its comments.
 
 A change to one doc usually cascades into several across quadrants and the non-doc mirrors. The full procedure (quadrant

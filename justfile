@@ -202,11 +202,16 @@ machete:
 docs-links:
     lychee --offline --no-progress 'docs/**/*.md'
 
-# Run full check suite: fmt-check + lint + portable core + prose + skills + test + docs links + deny + publish dry-run + proto-compat + tool tests.
+# Run full check suite: fmt-check + lint + portable core + prose + skills + test + docs links + changelog entries + deny + publish dry-run + proto-compat + tool tests.
 [group('lint')]
-check: fmt-check lint check-portable prose-check skill-check test docs-links deny publish-dry-run proto-compat test-tools
+check: fmt-check lint check-portable prose-check skill-check test docs-links changelog-preview deny publish-dry-run proto-compat test-tools
 
 # ── Release ────────────────────────────────────────────────────────
+
+# Print the unreleased changelog entries as the next version's section, refusing a malformed one.
+[group('release')]
+changelog-preview:
+    python3 tools/release/changelog.py preview
 
 # Assert a release tag's identity before pushing it (mirrors release.yml's verify-tag; the crate check needs crates.io).
 [group('release')]
@@ -219,9 +224,10 @@ release-check tag:
 package-tests:
     python3 tools/release/crates.py package-tests
 
-# Bump the library crates that changed since their crates.io release and raise the requirements on them.
+# After the app version bump: move the changelog entries into CHANGELOG.md (`--rc` leaves them), then bump the library crates that changed since their crates.io release and raise the requirements on them.
 [group('release')]
-release-prepare:
+release-prepare *args:
+    python3 tools/release/changelog.py release {{ args }}
     release-plz update
 
 # ── Bench (tools/bench/criterion.py runs the wall-clock Criterion benches) ──

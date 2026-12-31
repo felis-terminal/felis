@@ -1,0 +1,1 @@
+- **Keyboard**: on X11 and Windows, gaining focus no longer types the keys held at that moment.

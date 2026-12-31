@@ -15,9 +15,12 @@ Each tool's tests sit beside it as `<tool>_test.py`; `just test-tools` runs them
   schema's shape rules on the way.
 - `tools/release/verify.py` is the release identity gate behind `just release-check <tag>` and `release.yml`'s
   `verify-tag` job: the tag is annotated, points at the revision being published, agrees with the workspace version the
-  binary crates inherit, and (for a final tag) has its CHANGELOG section, on a clean tree. `--identity` compares the
-  built binary's `felis version --format json` with the tag, and `tools/release/verify_test.py` is its exit-code suite
-  on a throwaway repo.
+  binary crates inherit, and (for a final tag) has its CHANGELOG section and no entry left in `changelog.d/`, on a clean
+  tree. `--identity` compares the built binary's `felis version --format json` with the tag, and
+  `tools/release/verify_test.py` is its exit-code suite on a throwaway repo.
+- `tools/release/changelog.py` checks and prints the `changelog.d/` entries (`just changelog-preview`, its pre-commit
+  hook, and a candidate's release notes) and moves them into `CHANGELOG.md` (`just release-prepare`);
+  `tools/release/changelog_test.py` is its suite on a throwaway changelog.
 - `tools/release/crates.py` is the crate half of the release: `check` (in `release.yml`'s `verify-tag` and
   `just release-check`) refuses a tree whose library versions are not ready to publish, and `publish-plan` lists, for
   `release-mirror.yml`'s `crates` job, the crates whose version is not on crates.io. `package-tests`
