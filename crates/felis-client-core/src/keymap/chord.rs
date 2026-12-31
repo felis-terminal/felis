@@ -38,6 +38,31 @@ impl Chord {
     pub const fn with_mods(mods: Modifiers, key: KeyCode) -> Self {
         Self { mods, key }
     }
+
+    /// The chord of a keystroke that typed `text`, in the form a parsed
+    /// binding has. `None` is text no binding can name: a composed string
+    /// or a dead-key chain.
+    #[must_use]
+    pub fn typed(mods: Modifiers, text: &str) -> Option<Self> {
+        let mut chars = text.chars();
+        let (Some(typed), None) = (chars.next(), chars.next()) else {
+            return None;
+        };
+        Some(Self::with_mods(mods, KeyCode::Character(typed.to_string())).fold_uppercase())
+    }
+
+    /// An uppercase ASCII letter is its lowercase plus SHIFT, also when
+    /// Caps Lock made it.
+    fn fold_uppercase(mut self) -> Self {
+        if let KeyCode::Character(c) = &mut self.key
+            && c.len() == 1
+            && c.as_bytes()[0].is_ascii_uppercase()
+        {
+            c.make_ascii_lowercase();
+            self.mods |= Modifiers::SHIFT;
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +98,7 @@ impl fmt::Display for ParseChordError {
 
 impl std::error::Error for ParseChordError {}
 
-/// Folds an uppercase ASCII letter to lowercase plus SHIFT, the form
-/// the client lifts every such keypress to before the lookup.
+/// Folds an uppercase ASCII letter as [`Chord::typed`] does.
 impl FromStr for Chord {
     type Err = ParseChordError;
 
@@ -103,14 +127,8 @@ impl FromStr for Chord {
             }
         }
 
-        let key = match parse_key(split.key)? {
-            KeyCode::Character(c) if c.len() == 1 && c.as_bytes()[0].is_ascii_uppercase() => {
-                mods |= Modifiers::SHIFT;
-                KeyCode::Character(c.to_ascii_lowercase())
-            }
-            key => key,
-        };
-        Ok(Self { mods, key })
+        let key = parse_key(split.key)?;
+        Ok(Self { mods, key }.fold_uppercase())
     }
 }
 
@@ -304,6 +322,38 @@ mod tests {
         assert_eq!(parse("a"), Chord::bare(KeyCode::Character("a".into())),);
         assert_eq!(parse("é"), Chord::bare(KeyCode::Character("é".into())),);
         assert_eq!(parse("É"), Chord::bare(KeyCode::Character("É".into())),);
+    }
+
+    #[test]
+    fn a_typed_letter_is_lowercase_plus_shift_whether_shift_or_caps_lock_made_it() {
+        let ctrl_shift = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert_eq!(Chord::typed(ctrl_shift, "V"), Some(parse("ctrl+shift+v")));
+        assert_eq!(Chord::typed(ctrl_shift, "v"), Some(parse("ctrl+shift+v")));
+        assert_eq!(
+            Chord::typed(Modifiers::empty(), "A"),
+            Some(parse("shift+a"))
+        );
+    }
+
+    /// Folding these would need each keyboard layout's shifted characters.
+    #[test]
+    fn a_typed_character_other_than_an_ascii_letter_is_kept() {
+        for text in ["+", "=", "あ", "É"] {
+            assert_eq!(
+                Chord::typed(Modifiers::SHIFT, text),
+                Some(Chord::with_mods(
+                    Modifiers::SHIFT,
+                    KeyCode::Character(text.into())
+                )),
+            );
+        }
+    }
+
+    #[test]
+    fn text_of_no_or_several_characters_is_no_chord() {
+        for text in ["", "ab", "e\u{301}"] {
+            assert_eq!(Chord::typed(Modifiers::empty(), text), None, "{text:?}");
+        }
     }
 
     #[test]
@@ -626,6 +676,17 @@ mod tests {
                 KeyCode::Character(letter.to_ascii_lowercase().to_string()),
             );
             prop_assert_eq!(parse(&written), folded);
+        }
+
+        /// A binding written with the typed character matches the keystroke.
+        #[test]
+        fn a_typed_character_is_the_chord_its_binding_parses_to(
+            mods in arb_modifiers(),
+            typed in prop::char::range('!', '~'),
+        ) {
+            let text = typed.to_string();
+            let written = Chord::with_mods(mods, KeyCode::Character(text.clone())).to_string();
+            prop_assert_eq!(Chord::typed(mods, &text), Some(parse(&written)));
         }
 
         /// Any rotation of the modifier tokens parses to the same Chord.

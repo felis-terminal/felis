@@ -1,8 +1,7 @@
 //! Per-platform default keymap (docs/reference/keybindings.md).
 //!
-//! Letter chords are stored lowercase: the winit -> `Chord` adapter in
-//! `felis-client` lowercases ASCII letters and folds Shift back into the
-//! modifier set.
+//! Letter chords are stored lowercase, the form [`Chord::typed`] gives a
+//! keystroke.
 
 use felis_protocol::messages::PromptJump;
 

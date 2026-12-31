@@ -184,6 +184,26 @@ pub enum ScrollStep {
     End,
 }
 
+impl ScrollStep {
+    /// The rows toward history this moves a screen of `screen_rows`, for
+    /// [`scroll_request`](crate::viewport::scroll_request); `None` is the
+    /// live view.
+    #[must_use]
+    pub fn rows(self, screen_rows: u16) -> Option<i32> {
+        let half_page = i32::from(screen_rows / 2).max(1);
+        match self {
+            Self::LineUp => Some(1),
+            Self::LineDown => Some(-1),
+            Self::HalfPageUp => Some(half_page),
+            Self::HalfPageDown => Some(-half_page),
+            // The daemon clamps to the oldest retained row, which the
+            // shadow's maximum understates while output streams.
+            Self::Home => Some(i32::MAX),
+            Self::End => None,
+        }
+    }
+}
+
 /// Font-size steps for a `font_size` binding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -282,6 +302,23 @@ pub enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scroll_step_counts_its_rows_toward_history() {
+        let rows = |step: ScrollStep| step.rows(25);
+        assert_eq!(rows(ScrollStep::LineUp), Some(1));
+        assert_eq!(rows(ScrollStep::LineDown), Some(-1));
+        assert_eq!(rows(ScrollStep::HalfPageUp), Some(12));
+        assert_eq!(rows(ScrollStep::HalfPageDown), Some(-12));
+        assert_eq!(rows(ScrollStep::Home), Some(i32::MAX));
+        assert_eq!(rows(ScrollStep::End), None);
+    }
+
+    #[test]
+    fn half_a_page_of_a_one_row_screen_still_scrolls() {
+        assert_eq!(ScrollStep::HalfPageUp.rows(1), Some(1));
+        assert_eq!(ScrollStep::HalfPageDown.rows(1), Some(-1));
+    }
 
     #[test]
     fn none_escapes_pass_the_text_through_byte_for_byte() {
