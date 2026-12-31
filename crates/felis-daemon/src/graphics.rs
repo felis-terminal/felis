@@ -1070,10 +1070,10 @@ fn prepare_complete(
         images,
         placements,
         events,
-        shm,
         cell_pixel_w,
         cell_pixel_h,
         anchor_cursor,
+        ..
     } = ctx;
     let (cell_pixel_w, cell_pixel_h) = (*cell_pixel_w, *cell_pixel_h);
     let anchor_cursor = anchor_cursor.unwrap_or_else(|| {
@@ -1149,9 +1149,7 @@ fn prepare_complete(
                 cell_pixel_h,
                 anchor_cursor,
             );
-            return Prepared::Done(finish_command(
-                shm, &complete, addressed, quiet, &refs, outcome,
-            ));
+            return Prepared::Done(apply_quiet_mode(addressed, quiet, &refs, outcome));
         }
         b'd' => {
             // kitty's `case 'd'` calls no `finish_command_response`, so a
@@ -1182,9 +1180,7 @@ fn prepare_complete(
         }
         b'c' => {
             let outcome = handle_compose(images, events, &complete, &mut refs);
-            return Prepared::Done(finish_command(
-                shm, &complete, addressed, quiet, &refs, outcome,
-            ));
+            return Prepared::Done(apply_quiet_mode(addressed, quiet, &refs, outcome));
         }
         _ => {
             tracing::debug!(
@@ -1283,11 +1279,10 @@ pub fn commit_decoded(
     finish_command(shm, complete, addressed, quiet, &refs, outcome)
 }
 
-/// Defer the unlink only once the command succeeded, the only outcome
-/// proving the daemon opened the object; keeping unresolved names
-/// would let a producer spend a deferral slot per escape sequence
-/// without owning a segment. `a=d`/`a=a` never get here and read no
-/// payload.
+/// Only for a command whose payload was decoded: its success is then
+/// proof the daemon opened the object. An action that ignores its
+/// payload succeeds with any name in it, and deferring that one would
+/// unlink an object the daemon never read.
 fn finish_command(
     shm: &mut ShmDeferral,
     complete: &CompleteCommand,
