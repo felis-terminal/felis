@@ -1,6 +1,6 @@
 //! The winit `ApplicationHandler` implementation for `App`.
 
-use felis_client_core::protocol::{AttentionSource, SourceRect};
+use felis_client_core::protocol::{AttentionSource, KeyEventKind, SourceRect};
 use felis_client_core::{
     config::ShaderEvent,
     hyperlink::moves_hover,
@@ -404,38 +404,54 @@ impl App {
     }
 
     fn on_key(&mut self, press: &KeyPress) {
-        let is_press = press.is_press();
+        let key = press.physical;
+        match press.kind {
+            KeyEventKind::Press if press.synthetic => {}
+            KeyEventKind::Press => {
+                if !self.take_press(press) && self.ferry_key(press.to_wire()) {
+                    self.program_keys.insert(key);
+                }
+            }
+            KeyEventKind::Repeat => {
+                if !self.take_press(press) && self.program_keys.contains(&key) {
+                    self.ferry_key(press.to_wire());
+                }
+            }
+            KeyEventKind::Release => {
+                if self.program_keys.remove(&key) {
+                    self.ferry_key(press.to_wire());
+                }
+            }
+        }
+    }
+
+    /// `false` when the press is the program's.
+    fn take_press(&mut self, press: &KeyPress) -> bool {
         let key = &press.key;
         let text = press.text.as_deref();
         // A notice reports the previous keypress, so it dies with
         // this one: cleared before dispatch, since the handlers
         // below may raise a new one for the key being pressed.
-        if is_press {
-            self.clear_notice();
-        }
+        self.clear_notice();
         // Keymap dispatch (docs/explanation/input.md): a hit consumes
         // the keypress, a miss falls through to the input encoder.
         // An open confirmation bar owns the keyboard outright,
         // chords included, so re-pressing `kill_session` or a paste
         // chord can't stack a second question under the first.
-        if is_press && self.handle_confirm_key(key, text) {
-            return;
-        }
-        if is_press && self.dispatch_chord(key, press.mods) {
-            return;
+        if self.handle_confirm_key(key, text) || self.dispatch_chord(key, press.mods) {
+            return true;
         }
         // Before the input encoder so the keys hit the search bar,
         // not the program (REQ-607).
-        let event = press.to_wire();
-        if is_press && let Some(output) = self.search.key(&event, &self.shadow) {
-            self.run_search(output);
-            return;
-        }
-        self.ferry_key(event);
+        let Some(output) = self.search.key(&press.to_wire(), &self.shadow) else {
+            return false;
+        };
+        self.run_search(output);
+        true
     }
 
     /// `None` drops the event (see `option_compose::KeyPresses::resolve`).
-    fn key_press(&mut self, event: &KeyEvent) -> Option<KeyPress> {
+    fn key_press(&mut self, event: &KeyEvent, synthetic: bool) -> Option<KeyPress> {
         let kind = input::event_kind(event.state, event.repeat);
         let mods = self.held_modifiers.track(
             event.physical_key,
@@ -453,6 +469,7 @@ impl App {
         )?;
         let character = matches!(stroke.key, winit::keyboard::Key::Character(_));
         Some(KeyPress {
+            physical: event.physical_key,
             key: input::pressed_key(&stroke.key, event.physical_key),
             unshifted: input::unshifted(
                 &input::key_without_modifiers(event),
@@ -465,6 +482,7 @@ impl App {
             text: stroke.text,
             mods: stroke.mods,
             kind,
+            synthetic,
             location: input::location(event.location),
         })
     }
@@ -490,7 +508,11 @@ impl App {
                 MouseScrollDelta::LineDelta(x, y) => WheelDelta::Lines(x, y),
                 MouseScrollDelta::PixelDelta(p) => WheelDelta::Pixels(p.x, p.y),
             }),
-            WindowEvent::KeyboardInput { event, .. } => WindowInput::Key(self.key_press(&event)?),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => WindowInput::Key(self.key_press(&event, is_synthetic)?),
             WindowEvent::Ime(ime) => WindowInput::Ime(match ime {
                 Ime::Enabled => ImeInput::Enabled,
                 Ime::Preedit(text, cursor) => ImeInput::Preedit(text, cursor),

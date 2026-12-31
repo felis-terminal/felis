@@ -1304,6 +1304,9 @@ struct App {
     macos_option_as_alt: bool,
     key_presses: option_compose::KeyPresses,
     held_modifiers: input::HeldModifiers,
+    /// Keys the program was told are down, and not yet that they are up:
+    /// the only ones it hears repeat or go up.
+    program_keys: std::collections::HashSet<winit::keyboard::PhysicalKey>,
     /// Linux delivers one wheel notch as `LineDelta(0, ±1)` with no OS
     /// scroll acceleration; touchpad pixel-deltas are velocity-scaled
     /// already and are left untouched.
@@ -1456,6 +1459,7 @@ impl App {
             macos_option_as_alt: window_cfg.macos_option_as_alt,
             key_presses: option_compose::KeyPresses::for_platform(window_cfg.macos_option_as_alt),
             held_modifiers: input::HeldModifiers::default(),
+            program_keys: std::collections::HashSet::new(),
             scroll_multiplier: startup.mouse_cfg.clamped_scroll_multiplier(),
             shell_cfg: startup.shell_cfg,
             // Set from the platform in `resumed` once the window exists.
