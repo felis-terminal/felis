@@ -259,3 +259,52 @@ fn overflowing_the_deferral_unlinks_the_name_it_drops() {
         unlink_shm_segment(name);
     }
 }
+
+proptest! {
+    #[test]
+    fn no_command_sequence_defers_a_name_the_daemon_never_opened(
+        actions in proptest::collection::vec(
+            proptest::sample::select(b"qtTfpcad".as_slice()),
+            1..24,
+        ),
+    ) {
+        let (mut grid, mut images, mut placements) = handler_state();
+        let mut shm = ShmDeferral::default();
+        let unopened = format!("felis-test-{}-never-created", std::process::id());
+        let mut send = |cmd| {
+            handle_complete(
+                &mut ApcCtx {
+                    grid: &mut grid,
+                    images: &mut images,
+                    placements: &mut placements,
+                    events: &mut Vec::new(),
+                    shm: &mut shm,
+                    cell_pixel_w: 10,
+                    cell_pixel_h: 20,
+                    anchor_cursor: Some((0, 0)),
+                },
+                cmd,
+            )
+        };
+        for action in actions {
+            // A two-frame image, so a put and a compose succeed whatever
+            // the earlier commands deleted.
+            send(tiny_rgba_cmd(&[(b'a', b"t"), (b'i', b"1")]));
+            send(tiny_rgba_cmd(&[(b'a', b"f"), (b'i', b"1")]));
+            send(complete(
+                &[
+                    (b'a', &[action]),
+                    (b'i', b"1"),
+                    (b'r', b"1"),
+                    (b'c', b"2"),
+                    (b't', b"s"),
+                    (b'f', b"32"),
+                    (b's', b"1"),
+                    (b'v', b"1"),
+                ],
+                &b64(unopened.as_bytes()),
+            ));
+        }
+        prop_assert_eq!(shm.names().collect::<Vec<_>>(), Vec::<&str>::new());
+    }
+}
