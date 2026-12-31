@@ -218,6 +218,31 @@ fn cluster_cell_emits_one_instance_per_glyph_stacked_by_gpos() {
     );
 }
 
+/// REQ-703: a font's GPOS offsets are fractions of a pixel.
+#[test]
+fn a_mark_the_font_offsets_by_a_fraction_lands_on_whole_pixels() {
+    let g = drive(1, 1, b"x");
+    let mut atlas = MockAtlas::full(slot());
+    atlas.gid_map.insert(200, slot());
+    let frame = ShapeFrame::from_cluster_cells(
+        vec![ShapedCell::Cluster {
+            start: 0,
+            len: 1,
+            fit_px: 0,
+        }],
+        1,
+        vec![ClusterGlyph {
+            glyph_id: 200,
+            font_id: 0,
+            advance_px: 0.0,
+            x_offset_px: 2.153,
+            y_offset_px: 4.352,
+        }],
+    );
+    let buffers = build_shaped(g.screen(), &atlas, &frame);
+    assert_eq!(buffers.glyphs[0].origin_px, [3.0, -2.0]);
+}
+
 /// A sized (OSC 66 `s=2`) composited cluster scales pen advance and
 /// GPOS by the glyph scale and lifts the baseline to `ascent × scale`.
 #[test]

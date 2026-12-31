@@ -31,8 +31,10 @@ const CHANNELS: [ThemeChannel; 3] = [
     ThemeChannel::Background,
     ThemeChannel::Cursor,
 ];
-const FEEDS: [&[u8]; 20] = [
+const FEEDS: [&[u8]; 21] = [
     b"ab",
+    // A cluster, which is shaped apart from the runs around it.
+    "0\u{301}".as_bytes(),
     b"\x1b[31mxy",
     b"\x1b[48;5;201mzw",
     "\u{e9}\u{65e5}\u{672c}".as_bytes(),

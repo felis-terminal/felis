@@ -53,8 +53,9 @@ fn a_cluster_wider_than_its_cells_fills_and_centres_in_them() {
         let fit_px = f32::from(cluster_fit_px_at(&p.walked, col));
         assert_ne!(fit_px, 0.0, "{name}: fitted");
         // The size is floored to a whole pixel, which costs up to one
-        // part in `fit_px + 1` of the block.
-        let filled = |ink: f32, block: f32| ink >= block * fit_px / (fit_px + 1.0) - 1.0;
+        // part in `fit_px + 1` of the block, and the outer glyphs can each
+        // round half a pixel inwards.
+        let filled = |ink: f32, block: f32| ink >= block * fit_px / (fit_px + 1.0) - 2.0;
         let m = p.walked.index.cell_metrics();
         let (cw, ch) = (m.width as f32, m.height as f32);
         let (bx0, bx1) = (f32::from(col) * cw, f32::from(col + cells) * cw);
@@ -143,7 +144,7 @@ fn a_fitted_cluster_advances_its_pen_at_the_fitted_size() {
     let step = second.origin_px[0] - first.origin_px[0];
     let fitted_advance = native.glyphs[0].advance_px * f32::from(fit_px) / 18.0;
     assert!(
-        (step - fitted_advance).abs() < 1e-3,
+        (step - fitted_advance).abs() < 1.0,
         "step {step} vs the fitted advance {fitted_advance}"
     );
 }

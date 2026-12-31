@@ -1015,11 +1015,13 @@ fn cluster_ink_box<A: AtlasView>(
         .reduce(|[a, b, c, d], [x0, y0, x1, y1]| [a.min(x0), b.min(y0), c.max(x1), d.max(y1)])
 }
 
-const fn glyph_draw(slot: GlyphSlot, origin_px: [f32; 2], ink: Ink) -> GlyphDraw {
+/// REQ-703: a quad between pixels would blend in the texels beside its
+/// slot, which belong to other glyphs or to the sheet's previous ones.
+fn glyph_draw(slot: GlyphSlot, origin_px: [f32; 2], ink: Ink) -> GlyphDraw {
     let [x, y] = slot.atlas_px;
     let [w, h] = slot.size_px;
     GlyphDraw {
-        origin_px,
+        origin_px: origin_px.map(f32::round),
         size_px: [w as f32, h as f32],
         atlas: if slot.is_color {
             AtlasKind::Color
