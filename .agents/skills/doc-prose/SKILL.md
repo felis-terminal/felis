@@ -91,7 +91,7 @@ The checker catches the fixed phrases. What it cannot see:
   ("…, ensuring that…"). If the observation matters, give it its own sentence.
 - **Vague attribution** ("it is widely considered"): cite the source or drop the claim.
 - **History narration** in any phrasing the checker misses. State the current contract as if it had always held; the
-  past belongs to `git log` and, for user-affecting surface changes, `CHANGELOG.md` (placement rule: doc-cascade
+  past belongs to `git log` and, for user-affecting surface changes, `changelog.d/` (placement rule: doc-cascade
   "History is not doc content"). A rejected alternative is not history: argue it in the present tense ("a sibling-field
   pair would…").
 - **Wrap-ups**: a page ends when its content does.

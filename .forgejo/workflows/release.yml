@@ -26,7 +26,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: the gate tells a good tag from a bad one
-        run: nix develop -c pytest tools/release/verify_test.py tools/release/crates_test.py
+        run: nix develop -c pytest tools/release/verify_test.py tools/release/changelog_test.py tools/release/crates_test.py
       - name: the tag is annotated, clean, and agrees with the manifests
         run: nix develop -c python3 tools/release/verify.py "$GITHUB_REF_NAME" "$GITHUB_SHA"
       - uses: ./.forgejo/actions/cargo-env
@@ -192,24 +192,23 @@ jobs:
       - name: assemble the release notes
         run: |
           # A candidate has no dated section of its own; its entries are
-          # still accruing under Unreleased, which is what it rehearses.
+          # still in changelog.d/, which is what it rehearses.
           case "$GITHUB_REF_NAME" in
             *-*)
-              section="## [Unreleased]"
+              changes=$(nix develop -c python3 tools/release/changelog.py preview)
               # The tap follows final releases only.
               homebrew='/@HOMEBREW@/d'
               ;;
             *)
-              section="## [${GITHUB_REF_NAME#v}]"
+              changes=$(awk -v want="## [${GITHUB_REF_NAME#v}]" '
+                index($0, want) == 1 { on = 1; next }
+                on && /^## \[/ { exit }
+                on && !/^\[[^]]+\]: / { print }
+              ' CHANGELOG.md | sed '/./,$!d')
               # shellcheck disable=SC2016 # the backticks are Markdown
               homebrew='s|@HOMEBREW@|- **Homebrew (macOS Apple silicon, Linux x86_64):** `brew install felis-terminal/tap/felis`.|'
               ;;
           esac
-          changes=$(awk -v want="$section" '
-            index($0, want) == 1 { on = 1; next }
-            on && /^## \[/ { exit }
-            on && !/^\[[^]]+\]: / { print }
-          ' CHANGELOG.md | sed '/./,$!d')
           public=felis-terminal/felis
           {
             sed -e "s|@TAG@|$GITHUB_REF_NAME|g" -e "s|@SHA@|$GITHUB_SHA|g" -e "s|@REPO@|$public|g" -e "$homebrew" <<'EOF'

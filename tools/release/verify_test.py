@@ -188,6 +188,25 @@ def commit_and_tag(repo: Path, message: str, tag: str) -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+@pytest.mark.parametrize(
+    ("tag", "wanted"),
+    [
+        pytest.param("v0.1.0", 1, id="a final tag fails"),
+        pytest.param("v0.1.0-rc.5", 0, id="a release candidate passes"),
+    ],
+)
+def test_a_tag_with_an_unreleased_changelog_entry(
+    scratch: Repo, tag: str, wanted: int
+) -> None:
+    entry = scratch.path / "changelog.d" / "fixed" / "a.md"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("- Fix a.\n", encoding="utf-8")
+    git(scratch.path, "add", "-A")
+    git(scratch.path, "tag", "-d", "v0.1.0")
+    commit = commit_and_tag(scratch.path, "leave an entry behind", tag)
+    assert_exit(verify(scratch.path, tag, commit), wanted)
+
+
 def test_a_library_crate_on_its_own_version_passes(scratch: Repo) -> None:
     write_manifest(scratch.path, "felis-grid", 'version = "0.4.0"')
     library = commit_and_tag(

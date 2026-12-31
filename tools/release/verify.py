@@ -15,7 +15,8 @@ USAGE = """usage: tools/release/verify.py <tag> [<commit>]
 optional `-rc.<n>`, is lightweight, or does not point at <commit> (default
 HEAD); a root `[workspace.package] version` other than the tag's core semver,
 or a binary crate that does not inherit it; a final tag without its dated
-CHANGELOG.md section; and a dirty working tree.
+CHANGELOG.md section or with entries left in changelog.d/; and a dirty working
+tree.
 
 --identity: refuses a `felis version --format json` report whose version,
 revision or dirty flag does not match <tag> at <commit>; --bundled-client
@@ -112,7 +113,10 @@ def check_changelog(core: str) -> None:
     )
     if heading.search(changelog) is None:
         raise VerifyError(f"CHANGELOG.md has no `## [{core}] - <date>` section")
-    note(f"CHANGELOG.md carries the {core} section")
+    left = sorted(str(p) for p in Path("changelog.d").rglob("*") if not p.is_dir())
+    if left:
+        raise VerifyError(f"entries are missing from CHANGELOG.md: {', '.join(left)}")
+    note(f"CHANGELOG.md carries the {core} section and changelog.d/ is empty")
 
 
 def resolve_commit(revision: str) -> str:

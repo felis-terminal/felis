@@ -16,10 +16,11 @@ operations.
 ## 1. Release PR
 
 1. Bump `[workspace.package] version` in the root `Cargo.toml` (the app version: felis-cli, felis-client, felis-daemon)
-   and the `felis-daemon` entry in `[workspace.dependencies]` to match, and add the `## [X.Y.Z] - YYYY-MM-DD` section to
-   `CHANGELOG.md`.
-2. `just release-prepare` (`release-plz update`): bumps every library whose package differs from its newest crates.io
-   version, raises the requirements on it, and patch-bumps its dependents. Commit the manifests and `Cargo.lock`.
+   and the `felis-daemon` entry in `[workspace.dependencies]` to match.
+2. `just release-prepare`: moves the `changelog.d/` entries into a dated `CHANGELOG.md` section, then runs
+   `release-plz update`, which bumps every library whose package differs from its newest crates.io version, raises the
+   requirements on it, and patch-bumps its dependents. For a candidate, `just release-prepare --rc` leaves the entries
+   for the final release. Commit the changelog, the manifests and `Cargo.lock`.
 3. Review what the tools do not decide, and edit `[package] version`, the matching `[workspace.dependencies]` entry, and
    `cargo update --workspace` by hand where needed:
    - a dependent that re-exports or exposes types of a library that took a minor takes a minor too;

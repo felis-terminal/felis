@@ -6,68 +6,7 @@ no history at all, so this file is where a user (or an upgrade script) learns wh
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning follows
 `docs/reference/workspace.md` "Versioning". Each final release tag owns a dated section, which that page's "Release
-gate" requires, and what has landed on `main` since the last tag accrues under Unreleased.
-
-## [Unreleased]
-
-### Added
-
-- **Wire**: JSON protocol minor 2. A client scrolls by a relative `viewport_step`, an `attach` stream carries the view's
-  own `theme`, and `attached` says in `paced` whether the daemon paces the stream. In `felis-client-core::json`,
-  `Open::Attach` gains `theme` and `Item::Attached` gains `paced`.
-- **Library**: `felis-client-core`'s `key_input` turns a keystroke into the message the daemon admits and says whether
-  it returns a scrolled-back view to the live screen; `viewport::scroll_request` does the same for a scroll.
-- **Library**: `felis-client-core`'s `json::ErrorObject` converts from `ConnectError` and `SpawnConnectError`, so an
-  embedder answers its client for a failed `Relay::connect` as the relay does for a stream's own dial.
-- **Library**: `felis-client-core`'s `pointer::Pointer` turns pointer motion, buttons and the wheel into a selection,
-  the mouse reports a program asked for, or a scroll, by the rules the felis window follows.
-- **Library**: `felis-client-core`'s `search::Search` runs a window's scrollback search: the query, the daemon's hits,
-  the walk between them and the bar's text.
-- **Library**: `felis-client-core`'s `hyperlink::LinkGesture` decides when a Ctrl+click opens an OSC 8 link: only the
-  target the last painted frame previewed.
-- **Library**: `felis-client-core`'s `image_shadow::image_needs_repaint` says which image messages can change the
-  screen, and `frame_clocks::CursorFacts::of` reads what the blink clock needs from a screen.
-
-### Changed
-
-- **Library**: `felis-client-core`'s `ShadowScreen::take_title_dirty` returns whether the title changed, not the title,
-  which may now be gone.
-- **Library**: `felis-client-core`'s `ShadowScreen::announce` takes the `SessionInfo` an attach returned, in place of
-  `announce_dims`.
-- **Library**: `felis-client-core`'s `Reconnector::redial` returns a `Redial`, with a session that ended meanwhile as
-  `Redial::SessionGone` instead of the removed `ReconnectError::SessionGone`.
-
-### Removed
-
-- **Library**: `felis-client-core::viewport::step_request`; use `scroll_request`.
-
-### Fixed
-
-- **Keyboard**: a program that asks for key releases no longer hears one for a key it was not told is down: one a
-  shortcut, the search bar or a confirmation bar took, or one pressed in another window or session.
-- **Keyboard**: on X11 and Windows, gaining focus no longer types the keys held at that moment.
-- **SSH**: a remote connection that `ssh` could not make names `ssh`'s exit status and the likely cause, a failed login
-  or a host without `felis-daemon`, instead of only `early eof`.
-- **Library**: `felis-client-core`'s `Relay::open` returns a `notifications` stream only once the daemon has subscribed
-  it, so an event caused right after the open is no longer lost. A `session` filter that matches nothing fails the open
-  `no_match` instead of ending the stream `invalid_request`.
-- **Library**: a relay stream whose dial meets a daemon on another protocol major ends `refused` rather than `internal`,
-  and one whose `ssh` would not start ends `internal` rather than `daemon_lost`, which clients retry.
-- **Keyboard**: on Windows, a key whose text is an emoji or another character outside the BMP reaches the program
-  instead of being lost, and a key that produces several characters, such as a dead key that did not compose, sends all
-  of them.
-- **Sessions**: switching to a session that never set a title, a working directory or a pointer shape no longer keeps
-  the last session's, which also named the directory a `run` or `pipe` command started in.
-- **Selection**: switching sessions drops the selection instead of leaving it over the new session's text.
-- **Mouse**: under SGR mouse reporting (`?1006`, `?1016`), releasing the right or middle button is reported as that
-  button instead of the left one.
-- **Search**: text committed by an input method goes into the query of an open scrollback search instead of to the
-  shell, so a search for Japanese or other composed text works; while a confirmation bar is open it answers the
-  question, as a key does.
-- **Search**: opening a new search while the last one is still running stops the old one, whose remaining hits used to
-  be listed among the new query's.
-- **Mouse**: moving the pointer with no button held is no longer reported as a left drag to a program that tracks all
-  motion (`?1003`); on Windows the click that followed could be lost.
+gate" requires. What has landed on `main` since the last tag waits in `changelog.d/`, one file per entry.
 
 ## [0.6.0] - 2026-12-29
 
@@ -838,7 +777,6 @@ commands in place of `felis frontend <name>`.
 
 Initial release.
 
-[unreleased]: https://github.com/felis-terminal/felis/compare/v0.6.0...HEAD
 [0.6.0]: https://github.com/felis-terminal/felis/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/felis-terminal/felis/compare/v0.4.1...v0.5.1
 [0.4.1]: https://github.com/felis-terminal/felis/compare/v0.3.1...v0.4.1

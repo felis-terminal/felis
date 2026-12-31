@@ -1,4 +1,4 @@
-# `just release-prepare` runs `release-plz update` only; publishing is
+# `just release-prepare` runs `release-plz update`; publishing is
 # tools/release/crates.py plus cargo in release-mirror.yml.
 [workspace]
 changelog_update = false

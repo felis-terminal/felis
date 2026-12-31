@@ -12,7 +12,7 @@ wgpu/winit, formatter, and pre-commit hook). The rationale lives with the config
 ```sh
 nix develop          # dev shell — installs .git/hooks/pre-commit automatically
 nix fmt              # treefmt
-just check           # local PR gate: fmt-check + clippy (native, plus wasm32 for the client-core and render-core portable cores) + prose + skills + nextest + docs links + dependency bans + publish dry-run + proto-compat + tool tests
+just check           # local PR gate: fmt-check + clippy (native, plus wasm32 for the client-core and render-core portable cores) + prose + skills + nextest + docs links + changelog entries + dependency bans + publish dry-run + proto-compat + tool tests
 just --list          # all recipes (fuzz, kani, bench, snapshot, …)
 ```
 
@@ -118,10 +118,24 @@ the batch case.
   moving a page.
 - Record design decisions inline in the owning explanation doc (rationale, rejected alternatives). Reference
   (`docs/reference/...`) holds only normative facts.
-- History belongs to `git log` (and `CHANGELOG.md` for user-affecting surfaces), never to the docs.
+- History belongs to `git log` (and the changelog for user-affecting surfaces), never to the docs.
 - Run the `doc-cascade` checklist before declaring a doc change done: update the twin, grep the changed term across
   `docs/`, regenerate schemas/contracts when touched, and check the non-doc mirrors (`README.md`, `skills/felis/`,
-  `nix/hm-module.nix`, `CHANGELOG.md`).
+  `nix/hm-module.nix`, `changelog.d/`).
+
+## Changelog entries
+
+A user-affecting change adds a file `changelog.d/<section>/<slug>.md` and leaves `CHANGELOG.md` alone, so that two open
+pull requests never edit the same lines. The section is `added`, `changed`, `deprecated`, `removed`, `fixed` or
+`security`. The file holds one or more list items, each naming its area first:
+
+```markdown
+- **Search**: opening a new search stops the one still running.
+```
+
+Name the slug after the area and the change (`search-superseded-hits`); entries are listed in file-name order.
+`just changelog-preview` prints the next version's section. The release pull request moves the entries into
+`CHANGELOG.md`.
 
 ## Workspace policy
 

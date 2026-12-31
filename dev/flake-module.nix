@@ -553,6 +553,18 @@
             files = "^(\\.agents/skills|skills)/.*/SKILL\\.md$";
             pass_filenames = true;
           };
+          changelog-entries = {
+            enable = true;
+            name = "changelog entries";
+            description = "refuse a misplaced or malformed changelog.d entry (`just changelog-preview`)";
+            entry = toString (
+              pkgs.writeShellScript "felis-changelog-entries" ''
+                exec ${pkgs.python3}/bin/python3 tools/release/changelog.py preview
+              ''
+            );
+            files = "^(changelog\\.d/|tools/release/changelog\\.py$)";
+            pass_filenames = false;
+          };
           unicode-tables = {
             enable = true;
             name = "unicode tables";
