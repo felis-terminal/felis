@@ -835,44 +835,6 @@ fn apply_window_backdrop(window: &Window, backdrop: Backdrop, transparent: bool)
     }
 }
 
-/// Drives the hot-reload path: a theme-only change skips the font rebuild.
-/// The size is not here: `RendererConfig` carries the physical size,
-/// filled in per window from the scale factor, so the configured logical
-/// baseline is compared on its own in `reload_config`.
-fn font_settings_differ(a: &RendererConfig, b: &RendererConfig) -> bool {
-    a.cell_scale != b.cell_scale
-        || a.font_family != b.font_family
-        || a.font_fallbacks != b.font_fallbacks
-        || a.font_features != b.font_features
-        || styled_faces_differ(a, b)
-}
-
-/// A weight, axes, `[font.bold]`, `[font.italic]` or `[font.bold_italic]`
-/// change loads different faces, so it needs the rediscovering reload path.
-fn styled_faces_differ(a: &RendererConfig, b: &RendererConfig) -> bool {
-    a.font_weight != b.font_weight
-        || a.font_axes != b.font_axes
-        || a.font_bold != b.font_bold
-        || a.font_italic != b.font_italic
-        || a.font_bold_italic != b.font_bold_italic
-}
-
-/// The inputs to `FontStack::auto_discover` that need a rediscovery.
-/// False with `font_settings_differ` true means size-only and/or
-/// features-only: [`Renderer::reload_font_size`] /
-/// [`Renderer::reload_font_features`].
-fn font_stack_inputs_differ(a: &RendererConfig, b: &RendererConfig) -> bool {
-    a.font_family != b.font_family
-        || a.font_fallbacks != b.font_fallbacks
-        || styled_faces_differ(a, b)
-}
-
-/// Features are shape-time, not discovery-time, so a features-only edit
-/// must NOT rebuild the `FontStack` (rediscovering stutters the reload).
-fn font_features_differ(a: &RendererConfig, b: &RendererConfig) -> bool {
-    a.font_features != b.font_features
-}
-
 /// Gates the re-report on reload: the daemon answers `OSC 10/11/12 ; ?`
 /// from the last frame the client sent. Narrower than "the theme
 /// changed": the background alpha and minimum contrast are not in the
@@ -882,13 +844,6 @@ fn reported_theme_differs(a: &RendererConfig, b: &RendererConfig) -> bool {
         || a.theme.bg != b.theme.bg
         || a.theme.cursor != b.theme.cursor
         || a.theme.palette != b.theme.palette
-}
-
-/// A reload drops any in-flight zoom, so the renderer is resized
-/// whenever its live size is not the one the reload lands on, an
-/// unchanged `font.size_px` included.
-fn live_font_size_differs(live_logical: f32, reload_logical: f32) -> bool {
-    (live_logical - reload_logical).abs() >= f32::EPSILON
 }
 
 /// What the zoom chords start from and Ctrl+Shift+0 returns to; sanitized

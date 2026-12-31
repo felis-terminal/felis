@@ -272,6 +272,37 @@ impl RendererConfig {
             bold_italic: &self.font_bold_italic,
         }
     }
+
+    /// Whether both draw with the same fonts, whatever their sizes. A
+    /// caller deciding on a [`Renderer::reload_font`] compares the size it
+    /// configured itself: the physical one also moves with the window's
+    /// scale and the user's zoom.
+    #[must_use]
+    pub fn same_fonts(&self, other: &Self) -> bool {
+        self.same_stack(other) && self.cell_scale == other.cell_scale
+    }
+
+    /// Whether one [`FontStack`] serves both. It holds the features each
+    /// face is shaped with beside the faces.
+    fn same_stack(&self, other: &Self) -> bool {
+        self.font_family == other.font_family
+            && self.font_features == other.font_features
+            && self.font_fallbacks == other.font_fallbacks
+            && self.font_weight == other.font_weight
+            && self.font_axes == other.font_axes
+            && self.font_bold == other.font_bold
+            && self.font_italic == other.font_italic
+            && self.font_bold_italic == other.font_bold_italic
+    }
+
+    fn font_size(&self) -> f32 {
+        self.font_size_physical_px
+            .unwrap_or(DEFAULT_FONT_SIZE_PHYSICAL_PX)
+    }
+
+    fn cell_scale(&self) -> [f32; 2] {
+        self.cell_scale.unwrap_or([1.0, 1.0])
+    }
 }
 
 /// Image-atlas side ceiling; the actual side is clamped to the adapter's
@@ -575,15 +606,12 @@ impl Renderer {
 
         let glyph_side = atlas_side(GLYPH_ATLAS_SIDE, adapter_max_2d);
         let image_side = atlas_side(MAX_ATLAS_SIDE, adapter_max_2d);
-        let font_size_physical_px = cfg
-            .font_size_physical_px
-            .unwrap_or(DEFAULT_FONT_SIZE_PHYSICAL_PX);
         let glyphs = GlyphCache::new(
             ctx,
             &glyph_bgl,
             stack,
-            font_size_physical_px,
-            cfg.cell_scale.unwrap_or([1.0, 1.0]),
+            cfg.font_size(),
+            cfg.cell_scale(),
             cfg.font_features.clone(),
             glyph_side,
         );
@@ -858,27 +886,31 @@ impl Renderer {
         self.cells.invalidate();
     }
 
+    /// Draws with the fonts of `to`, its size included, given that `from`
+    /// describes the ones in use. They are discovered again only when `to`
+    /// needs another stack; if that fails, the one in use stays and takes
+    /// the size and cell scale of `to`.
     pub fn reload_font(
         &mut self,
-        family: Option<&str>,
-        size_physical_px: Option<f32>,
-        features: &[String],
-        fallbacks: &[FaceSpec],
-        styles: &StyleFaces<'_>,
-    ) -> Result<CellMetrics, ShapingError> {
-        let stack = discover_fonts(
-            &self.font_files,
-            self.font_files_mode,
-            family,
-            features,
-            fallbacks,
-            styles,
-        )?;
-        let font_size_physical_px = size_physical_px.unwrap_or(DEFAULT_FONT_SIZE_PHYSICAL_PX);
-        self.glyphs
-            .reload_font(stack, font_size_physical_px, features);
+        from: &RendererConfig,
+        to: &RendererConfig,
+    ) -> Result<(), ShapingError> {
+        let discovered = if from.same_stack(to) {
+            Ok(())
+        } else {
+            discover_fonts(
+                &self.font_files,
+                self.font_files_mode,
+                to.font_family.as_deref(),
+                &to.font_features,
+                &to.font_fallbacks,
+                &to.style_faces(),
+            )
+            .map(|stack| self.glyphs.set_stack(stack, &to.font_features))
+        };
+        self.glyphs.set_size(to.font_size(), to.cell_scale());
         self.cells.invalidate();
-        Ok(self.glyphs.cell_metrics())
+        discovered
     }
 
     /// Size only, skipping the face discovery [`Self::reload_font`] pays:
@@ -894,11 +926,6 @@ impl Renderer {
         self.glyphs.set_cell_scale(cell_scale);
         self.cells.invalidate();
         self.glyphs.cell_metrics()
-    }
-
-    pub fn reload_font_features(&mut self, features: &[String]) {
-        self.glyphs.set_features(features);
-        self.cells.invalidate();
     }
 
     /// `at` is the time of the focus change, on the clock frames' `now`
@@ -1812,6 +1839,89 @@ mod tests {
     mod settings_state_machine;
     #[cfg(not(windows))]
     mod shared_sheets;
+
+    /// One edit each, of the settings a font stack is built from.
+    fn stack_edits(base: &RendererConfig) -> [RendererConfig; 8] {
+        let edit = |change: fn(&mut RendererConfig)| {
+            let mut cfg = base.clone();
+            change(&mut cfg);
+            cfg
+        };
+        [
+            edit(|cfg| cfg.font_family = Some("Hack".to_owned())),
+            edit(|cfg| cfg.font_fallbacks = vec![FaceSpec::named("Noto Sans CJK JP")]),
+            edit(|cfg| cfg.font_features = vec!["calt".to_owned()]),
+            edit(|cfg| cfg.font_weight = Some(500)),
+            edit(|cfg| {
+                cfg.font_axes = vec![AxisSetting {
+                    tag: *b"wdth",
+                    value: 90.0,
+                }];
+            }),
+            edit(|cfg| cfg.font_bold.weight = Some(800)),
+            edit(|cfg| cfg.font_italic = FaceSpec::named("Iosevka")),
+            edit(|cfg| cfg.font_bold_italic = FaceSpec::named("Iosevka")),
+        ]
+    }
+
+    /// Font files that cannot be read make every discovery fail, which
+    /// shows whether a reload ran one.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_font_reload_runs_a_discovery_only_for_another_stack() {
+        let ctx = test_context(&test_gpu::noop_instance(None), None);
+        let old = RendererConfig {
+            font_files: vec!["/nonexistent/face.otf".into()],
+            ..RendererConfig::default()
+        };
+        let mut renderer = test_renderer(&ctx, &old, TextureFormat::Rgba8UnormSrgb);
+        let resized = RendererConfig {
+            font_size_physical_px: Some(28.0),
+            cell_scale: Some([1.0, 1.2]),
+            ..old.clone()
+        };
+        renderer
+            .reload_font(&old, &resized)
+            .expect("the same stack");
+        let metrics = renderer.cell_metrics();
+
+        renderer
+            .reload_font(&resized, &old)
+            .expect("the same stack");
+        assert_ne!(renderer.cell_metrics(), metrics);
+        for edited in stack_edits(&resized) {
+            renderer
+                .reload_font(&old, &edited)
+                .expect_err("another stack");
+            assert_eq!(
+                renderer.cell_metrics(),
+                metrics,
+                "the size and cell scale apply to the faces kept",
+            );
+            renderer.reload_font(&old, &old).expect("the same stack");
+        }
+    }
+
+    #[test]
+    fn the_fonts_of_a_config_are_neither_its_colors_nor_its_size() {
+        let base = RendererConfig::default();
+        let other = RendererConfig {
+            font_size_physical_px: Some(28.0),
+            theme: ThemeConfig {
+                fg: Some("#ffffff".to_owned()),
+                ..ThemeConfig::default()
+            },
+            ..base.clone()
+        };
+        assert!(base.same_fonts(&other));
+        for edited in stack_edits(&base) {
+            assert!(!base.same_fonts(&edited), "{edited:?}");
+        }
+        assert!(!base.same_fonts(&RendererConfig {
+            cell_scale: Some([1.0, 1.2]),
+            ..base.clone()
+        }));
+    }
 
     /// REQ-705 / REQ-1005: sides are `min(ceiling, adapter max 2D)`; a
     /// downlevel (2048) adapter clamps the image sheet and leaves the

@@ -282,8 +282,7 @@ impl GlyphIndex {
     /// Returns `true` when this call shaped (a miss), `false` on a memo
     /// hit. `features` must be constant for the life of the index: the
     /// memo keys on text alone because the renderer keys its sheet on the
-    /// features, so a feature change moves it to another index
-    /// (`reload_font_features`).
+    /// features, so a feature change moves it to another index.
     pub fn shape_run_cached(
         &mut self,
         shaper: &mut Shaper,

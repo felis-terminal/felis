@@ -31,8 +31,9 @@ const CHANNELS: [ThemeChannel; 3] = [
     ThemeChannel::Background,
     ThemeChannel::Cursor,
 ];
+const FEATURES: [&[&str]; 2] = [&[], &["cv01 2"]];
 const FEEDS: [&[u8]; 21] = [
-    b"ab",
+    b"ab0",
     // A cluster, which is shaped apart from the runs around it.
     "0\u{301}".as_bytes(),
     b"\x1b[31mxy",
@@ -79,6 +80,30 @@ fn themes() -> [ThemeConfig; 4] {
     ]
 }
 
+/// Each names faces the others do not, one of them for bold text alone.
+fn faces() -> [RendererConfig; 3] {
+    let neon = RendererConfig {
+        font_family: Some("Monaspace Neon".to_owned()),
+        font_files: ["Neon-Regular", "Neon-Bold", "Xenon-Regular", "Xenon-Bold"]
+            .map(|face| {
+                felis_shaping::test_font_dir().join(format!("opentype/Monaspace{face}.otf"))
+            })
+            .to_vec(),
+        ..RendererConfig::default()
+    };
+    [
+        neon.clone(),
+        RendererConfig {
+            font_family: Some("Monaspace Xenon".to_owned()),
+            ..neon.clone()
+        },
+        RendererConfig {
+            font_bold: FaceSpec::named("Monaspace Xenon"),
+            ..neon
+        },
+    ]
+}
+
 fn post_stages(n: usize) -> Vec<PostStageSource> {
     vec![test_gpu::stage_source("trail", TRAIL_SHADER_SOURCE); n]
 }
@@ -92,6 +117,8 @@ struct Settings {
     channels: [Option<(u8, u8, u8)>; 3],
     palette: BTreeMap<u8, (u8, u8, u8)>,
     reverse_video: bool,
+    faces: usize,
+    features: usize,
     font_size: usize,
     cell_scale: usize,
     focused: bool,
@@ -110,6 +137,9 @@ enum Op {
     ResetPalette,
     ResetSession,
     ReverseVideo(bool),
+    /// Faces, features, size and cell scale, as a saved config names
+    /// them at once.
+    Reload(usize, usize, usize, usize),
     FontSize(usize),
     CellScale(usize),
     Focused(bool),
@@ -148,6 +178,8 @@ impl ReferenceStateMachine for Reference {
                     channels: [None; 3],
                     palette: BTreeMap::new(),
                     reverse_video: false,
+                    faces: 0,
+                    features: 0,
                     font_size,
                     cell_scale,
                     focused: true,
@@ -180,6 +212,10 @@ impl ReferenceStateMachine for Reference {
             1 => Just(Op::ResetPalette),
             1 => Just(Op::ResetSession),
             1 => any::<bool>().prop_map(Op::ReverseVideo),
+            3 => (0..3usize, 0..FEATURES.len(), 0..FONT_SIZES.len(), 0..CELL_SCALES.len())
+                .prop_map(|(faces, features, size, scale)| {
+                    Op::Reload(faces, features, size, scale)
+                }),
             2 => (0..FONT_SIZES.len()).prop_map(Op::FontSize),
             2 => (0..CELL_SCALES.len()).prop_map(Op::CellScale),
             1 => any::<bool>().prop_map(Op::Focused),
@@ -209,6 +245,9 @@ impl ReferenceStateMachine for Reference {
                 s.palette.clear();
             }
             Op::ReverseVideo(on) => s.reverse_video = on,
+            Op::Reload(faces, features, size, scale) => {
+                (s.faces, s.features, s.font_size, s.cell_scale) = (faces, features, size, scale);
+            }
             Op::FontSize(i) => s.font_size = i,
             Op::CellScale(i) => s.cell_scale = i,
             Op::Focused(on) => s.focused = on,
@@ -232,15 +271,20 @@ fn context() -> &'static RenderContext {
     CTX.with(|ctx| *ctx)
 }
 
-fn built(s: &Settings, format: TextureFormat) -> Renderer {
-    let cfg = RendererConfig {
+fn config(s: &Settings) -> RendererConfig {
+    RendererConfig {
         theme: themes()[s.theme].clone(),
+        font_features: FEATURES[s.features].iter().map(|&f| f.to_owned()).collect(),
         font_size_physical_px: Some(FONT_SIZES[s.font_size]),
         cell_scale: Some(CELL_SCALES[s.cell_scale]),
         post_stages: post_stages(s.post),
-        ..RendererConfig::default()
-    };
-    let mut r = test_renderer(context(), &cfg, format);
+        ..faces()[s.faces].clone()
+    }
+}
+
+fn built(s: &Settings, format: TextureFormat) -> Renderer {
+    let mut r =
+        Renderer::new(context(), &config(s), FontSource::Discover, format).expect("renderer");
     for (channel, rgb) in CHANNELS.into_iter().zip(s.channels) {
         if rgb.is_some() {
             r.apply_theme_override(channel, rgb);
@@ -279,6 +323,8 @@ fn frame(r: &mut Renderer, grid: &Grid, alpha: AlphaOutput, (w, h): (u32, u32)) 
 
 struct Driven {
     renderer: Renderer,
+    /// The config the last reload gave.
+    loaded: RendererConfig,
     grid: Grid,
     parser: Parser,
 }
@@ -328,6 +374,7 @@ impl StateMachineTest for RendererUnderTest {
     fn init_test(s: &Settings) -> Driven {
         Driven {
             renderer: built(s, FORMATS[s.format]),
+            loaded: config(s),
             grid: Grid::new(ROWS, COLS),
             parser: Parser::new(),
         }
@@ -342,6 +389,11 @@ impl StateMachineTest for RendererUnderTest {
             Op::ResetPalette => r.reset_palette_overrides(),
             Op::ResetSession => r.reset_session_colors(),
             Op::ReverseVideo(on) => r.set_reverse_video(on),
+            Op::Reload(..) => {
+                let to = config(s);
+                r.reload_font(&sut.loaded, &to).expect("pinned faces");
+                sut.loaded = to;
+            }
             Op::FontSize(i) => {
                 let _ = r.reload_font_size(FONT_SIZES[i]);
             }
