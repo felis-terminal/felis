@@ -1356,24 +1356,10 @@ impl App {
     }
 
     pub(crate) fn apply_scroll(&self, step: felis_client_core::action::ScrollStep) {
-        use felis_client_core::action::ScrollStep;
-        // Half-page jumps match Kitty's `scroll_half_page` default; floor
-        // at 1 so a 1-row grid still scrolls.
-        let half_page = i32::from(self.shadow.screen().rows() / 2).max(1);
-        let rows = match step {
-            ScrollStep::LineUp => 1,
-            ScrollStep::LineDown => -1,
-            ScrollStep::HalfPageUp => half_page,
-            ScrollStep::HalfPageDown => -half_page,
-            // The daemon clamps to the oldest retained row, which the
-            // shadow's maximum understates while output streams.
-            ScrollStep::Home => i32::MAX,
-            ScrollStep::End => {
-                self.snap_to_live();
-                return;
-            }
-        };
-        self.scroll_by_rows(rows);
+        match step.rows(self.shadow.screen().rows()) {
+            Some(rows) => self.scroll_by_rows(rows),
+            None => self.snap_to_live(),
+        }
     }
 
     /// Positive = into history.

@@ -1,7 +1,4 @@
 //! [`PressedKey`] + [`Modifiers`] to `felis_client_core::Chord` adapter.
-//!
-//! Normalizes ASCII letters to lowercase + Shift (`docs/reference/keybindings.md`) so
-//! bindings have one canonical spelling regardless of how winit reports case.
 
 use felis_client_core::keymap::{Chord, KeyCode, Modifiers};
 
@@ -12,49 +9,10 @@ use crate::window_input::PressedKey;
 /// input-encoding path keeps owning those.
 #[must_use]
 pub(crate) fn chord_for(key: &PressedKey, mods: Modifiers) -> Option<Chord> {
-    let key_code = key_code(key)?;
-    let (key_code, lifted_shift) = lift_uppercase_letter(key_code);
-    let mut chord_mods = mods;
-    if lifted_shift {
-        chord_mods |= Modifiers::SHIFT;
-    }
-    Some(Chord::with_mods(chord_mods, key_code))
-}
-
-fn key_code(key: &PressedKey) -> Option<KeyCode> {
     match key {
-        PressedKey::Named(named) => Some(KeyCode::Named(*named)),
-        PressedKey::Character(s) => {
-            // Composite IME strings and dead-key chains (more than one
-            // codepoint) route back to the encoder path.
-            let mut chars = s.chars();
-            let first = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            Some(KeyCode::Character(first.to_string()))
-        }
+        PressedKey::Named(named) => Some(Chord::with_mods(mods, KeyCode::Named(*named))),
+        PressedKey::Character(text) => Chord::typed(mods, text),
         PressedKey::Modifier(_) | PressedKey::Other => None,
-    }
-}
-
-/// Winit reports `Key::Character("V")` for Shift+v on US layouts; the
-/// default keymap and a `Chord`'s canonical Display form carry the
-/// lowercase letter and Shift separately. The `bool` is `true` when the
-/// letter was lowercased.
-fn lift_uppercase_letter(key: KeyCode) -> (KeyCode, bool) {
-    match key {
-        KeyCode::Character(s) if s.len() == 1 => {
-            let bytes = s.as_bytes();
-            if bytes[0].is_ascii_uppercase() {
-                let lower = (bytes[0]).to_ascii_lowercase();
-                let lower_char = char::from(lower);
-                (KeyCode::Character(lower_char.to_string()), true)
-            } else {
-                (KeyCode::Character(s), false)
-            }
-        }
-        other => (other, false),
     }
 }
 
@@ -76,46 +34,13 @@ mod tests {
         )
     }
 
-    fn ctrl_shift() -> ModifiersState {
-        ModifiersState::CONTROL | ModifiersState::SHIFT
-    }
-
     #[test]
-    fn lowercase_letter_passes_through_unchanged() {
+    fn a_shifted_letter_matches_its_lowercase_binding() {
         let chord = winit_to_chord(
-            &Key::Character("v".into()),
+            &Key::Character("V".into()),
             ModifiersState::CONTROL | ModifiersState::SHIFT,
-        )
-        .unwrap();
-        assert_eq!(chord, "ctrl+shift+v".parse().unwrap());
-    }
-
-    #[test]
-    fn uppercase_letter_is_lowercased_and_shift_kept_in_modifier_set() {
-        // winit reports "V" + Shift for Shift+v on US layouts.
-        let chord = winit_to_chord(&Key::Character("V".into()), ctrl_shift()).unwrap();
-        assert_eq!(chord, "ctrl+shift+v".parse().unwrap());
-    }
-
-    #[test]
-    fn uppercase_letter_under_caps_lock_without_shift_still_lowercases() {
-        // Caps Lock makes winit report "A" with no Shift modifier; the lift
-        // sets SHIFT whenever it lowercases (it doesn't know about Caps
-        // Lock), which beats silently confusing Shift-bound chords with
-        // Caps-Lock-typed letters.
-        let chord = winit_to_chord(&Key::Character("A".into()), ModifiersState::empty()).unwrap();
-        assert_eq!(chord, "shift+a".parse().unwrap());
-    }
-
-    #[test]
-    fn non_letter_character_is_not_lifted() {
-        // Lifting non-letters would need the shifted-character
-        // relationship per keyboard layout.
-        let chord = winit_to_chord(&Key::Character("+".into()), ctrl_shift()).unwrap();
-        assert_eq!(chord, "ctrl+shift++".parse().unwrap());
-
-        let chord = winit_to_chord(&Key::Character("=".into()), ctrl_shift()).unwrap();
-        assert_eq!(chord, "ctrl+shift+=".parse().unwrap());
+        );
+        assert_eq!(chord, Some("ctrl+shift+v".parse().unwrap()));
     }
 
     #[test]
@@ -152,19 +77,5 @@ mod tests {
         // Modifier keys are never the key part of a chord; `None` punts to
         // the encoder path, which ignores standalone modifier presses.
         assert!(winit_to_chord(&Key::Named(NamedKey::Shift), ModifiersState::empty()).is_none());
-    }
-
-    #[test]
-    fn multi_codepoint_character_returns_none() {
-        // Composite IME strings or dead-key chains are not chord-bindable.
-        assert!(winit_to_chord(&Key::Character("ab".into()), ModifiersState::empty()).is_none(),);
-    }
-
-    #[test]
-    fn non_ascii_character_passes_through() {
-        // The daemon-side keymap dispatcher needs a platform-free Chord; it
-        // doesn't care which keyboard layout produced it.
-        let chord = winit_to_chord(&Key::Character("あ".into()), ModifiersState::empty()).unwrap();
-        assert_eq!(chord.to_string(), "あ");
     }
 }
